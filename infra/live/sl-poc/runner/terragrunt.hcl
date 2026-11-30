@@ -1,9 +1,29 @@
-include "root" { path = find_in_parent_folders("root.hcl") }
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
 
-terraform { source = "../../../modules/bench-runner" }
+terraform {
+  source = "../../../modules//bench-runner"
+}
 
-dependency "network" { config_path = "../network" }
-dependency "lake"    { config_path = "../lake" }
+dependency "network" {
+  config_path = "../network"
+  # Only so `terragrunt run --all validate` works before anything is applied.
+  mock_outputs_allowed_terraform_commands = ["validate"]
+  mock_outputs = {
+    vpc_id                 = "vpc-00000000"
+    public_subnets         = ["subnet-00000000"]
+    public_route_table_ids = ["rtb-00000000"]
+  }
+}
+
+dependency "lake" {
+  config_path                             = "../lake"
+  mock_outputs_allowed_terraform_commands = ["validate"]
+  mock_outputs = {
+    bucket_arn = "arn:aws:s3:::mock"
+  }
+}
 
 locals {
   # tiers.yml is the one place instance types are written; slbench.tiers parses the same file.
@@ -12,10 +32,11 @@ locals {
 }
 
 inputs = {
-  subnet_ids          = dependency.network.outputs.public_subnets
-  vpc_id              = dependency.network.outputs.vpc_id
-  lake_bucket_arn     = dependency.lake.outputs.s3_bucket_arn
-  instance_types      = local.instance_types
-  monthly_budget_usd  = 50
-  budget_alert_email  = get_env("SL_POC_ALERT_EMAIL")   # set by you; the Project tag must be activated as a cost allocation tag
+  vpc_id                 = dependency.network.outputs.vpc_id
+  subnet_ids             = dependency.network.outputs.public_subnets
+  public_route_table_ids = dependency.network.outputs.public_route_table_ids
+  lake_bucket_arn        = dependency.lake.outputs.bucket_arn
+  instance_types         = local.instance_types
+  monthly_budget_usd     = 20
+  budget_alert_email     = get_env("SL_POC_ALERT_EMAIL") # your address; never committed
 }

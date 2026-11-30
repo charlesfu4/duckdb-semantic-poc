@@ -8,7 +8,7 @@ bench:            ## ensure data for TIER, build marts, run suite, write results
 	uv run slbench launch --tier $(TIER) $(BENCH_ARGS)    # TIER with runner=local runs in-process; ec2 tiers launch a self-terminating spot box
 
 bench-all:
-	for t in xs s m l xl; do $(MAKE) bench TIER=$$t || exit 1; done
+	for t in $$(uv run slbench tiers); do $(MAKE) bench TIER=$$t || exit 1; done
 
 query:            ## ad-hoc consumer query against the last built TIER on this machine
 	cd dbt && uv run mf query $(ARGS)

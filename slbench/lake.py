@@ -1,7 +1,7 @@
 """Raw TPC-DS data in S3 (or a local dir for runner=local). One way to produce it: dsdgen with the pinned
 DuckDB, so every tier's data comes from the same generator version.
 
-Layout:  {lake_prefix}/{table}/data_{n}.parquet  +  {lake_prefix}/_manifest.json
+Layout:  {lake_prefix}/{table}/data_{n}.parquet  +  {lake_prefix}/_manifest.json  (lake_prefix is a local dir or s3://)
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 
 import duckdb
 
+from slbench import aws
 from slbench.tiers import Tier
 
 
@@ -27,33 +28,25 @@ class LakeManifest:
     export_s: float
 
 
-def _local_dir(tier: Tier) -> Path:
-    if tier.lake_prefix.startswith("s3://"):
-        raise NotImplementedError("S3 lake: same flow as local with COPY ... TO 's3://...' and boto3 manifest IO")
-    return Path(tier.lake_prefix)
-
-
 def read_manifest(prefix: Path) -> LakeManifest | None:
     f = prefix / "_manifest.json"
     return LakeManifest(**json.loads(f.read_text())) if f.exists() else None
 
 
-def ensure_tpcds(tier: Tier, scratch_dir: str) -> LakeManifest:
-    """Idempotent: returns the existing manifest when it matches tier.sf and the pinned DuckDB version.
+def read_s3_manifest(s3, bucket: str, key_prefix: str) -> LakeManifest | None:
+    text = aws.read_text(s3, bucket, f"{key_prefix}/_manifest.json")
+    return LakeManifest(**json.loads(text)) if text else None
 
-    A crash mid-run leaves files but no manifest; the next run overwrites the prefix and finishes.
-    """
-    prefix = _local_dir(tier)
-    if (m := read_manifest(prefix)) and m.sf == tier.sf and m.duckdb_version == duckdb.__version__:
-        print(f"lake: {prefix} complete (manifest present), skipping generation")
-        return m
-    shutil.rmtree(prefix, ignore_errors=True)
-    prefix.mkdir(parents=True)
+
+def _generate(tier: Tier, out_dir: Path, scratch_dir: str) -> LakeManifest:
+    """dsdgen with the pinned DuckDB, then zstd Parquet into out_dir/<table>/. Returns the (unwritten) manifest."""
+    out_dir.mkdir(parents=True)
     Path(scratch_dir).mkdir(parents=True, exist_ok=True)
     gen = Path(scratch_dir) / "gen.duckdb"
     gen.unlink(missing_ok=True)
     con = duckdb.connect(str(gen))
     con.execute(f"SET memory_limit='{tier.memory_limits[0]}'; SET preserve_insertion_order=false")
+    con.execute(f"SET temp_directory='{Path(scratch_dir) / 'gen_spill'}'")
     con.execute("INSTALL tpcds; LOAD tpcds")
     t0 = time.perf_counter()
     con.execute(f"CALL dsdgen(sf={tier.sf})")
@@ -61,13 +54,48 @@ def ensure_tpcds(tier: Tier, scratch_dir: str) -> LakeManifest:
     tables = [r[0] for r in con.execute("SHOW TABLES").fetchall()]
     t0 = time.perf_counter()
     for t in tables:
-        con.execute(f"COPY {t} TO '{prefix / t}' (FORMAT parquet, COMPRESSION zstd, FILE_SIZE_BYTES '512MB', "
+        con.execute(f"COPY {t} TO '{out_dir / t}' (FORMAT parquet, COMPRESSION zstd, FILE_SIZE_BYTES '512MB', "
                     "OVERWRITE_OR_IGNORE)")
     export_s = time.perf_counter() - t0
     counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
     con.close()
     gen.unlink(missing_ok=True)
-    m = LakeManifest(tier.sf, duckdb.__version__, counts, sum(f.stat().st_size for f in prefix.rglob("*.parquet")),
-                     generate_s, export_s)
-    (prefix / "_manifest.json").write_text(json.dumps(asdict(m)))
+    return LakeManifest(tier.sf, duckdb.__version__, counts,
+                        sum(f.stat().st_size for f in out_dir.rglob("*.parquet")), generate_s, export_s)
+
+
+def _publish(s3, stage: Path, bucket: str, key_prefix: str, m: LakeManifest) -> None:
+    """Clear the prefix (a crashed run may have left files), upload, and write the manifest last."""
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{key_prefix}/"):
+        if keys := [{"Key": o["Key"]} for o in page.get("Contents", [])]:
+            s3.delete_objects(Bucket=bucket, Delete={"Objects": keys})
+    for f in sorted(stage.rglob("*.parquet")):
+        s3.upload_file(str(f), bucket, f"{key_prefix}/{f.relative_to(stage).as_posix()}")
+    s3.put_object(Bucket=bucket, Key=f"{key_prefix}/_manifest.json", Body=json.dumps(asdict(m)).encode())
+
+
+def ensure_tpcds(tier: Tier, scratch_dir: str, s3=None) -> LakeManifest:
+    """Idempotent: returns the existing manifest when it matches tier.sf and the pinned DuckDB version.
+
+    A crash mid-run leaves files but no manifest; the next run clears the prefix and finishes.
+    S3 lakes generate into scratch_dir/stage (instance-store NVMe on the box) and upload; `s3` is a boto3 client.
+    """
+    remote = tier.lake_prefix.startswith("s3://")
+    if remote:
+        bucket, key_prefix = aws.split_s3(tier.lake_prefix)
+        s3 = s3 or aws.session().client("s3")
+        existing = read_s3_manifest(s3, bucket, key_prefix)
+    else:
+        existing = read_manifest(Path(tier.lake_prefix))
+    if existing and existing.sf == tier.sf and existing.duckdb_version == duckdb.__version__:
+        print(f"lake: {tier.lake_prefix} complete (manifest present), skipping generation")
+        return existing
+    out_dir = Path(scratch_dir) / "stage" if remote else Path(tier.lake_prefix)
+    shutil.rmtree(out_dir, ignore_errors=True)
+    m = _generate(tier, out_dir, scratch_dir)
+    if remote:
+        _publish(s3, out_dir, bucket, key_prefix, m)
+        shutil.rmtree(out_dir, ignore_errors=True)
+    else:
+        (out_dir / "_manifest.json").write_text(json.dumps(asdict(m)))
     return m

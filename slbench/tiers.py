@@ -15,7 +15,7 @@ R7GD_RAM_GIB = {"large": 16, "xlarge": 32, "2xlarge": 64, "4xlarge": 128, "8xlar
                 "16xlarge": 512}
 LOCAL_LAKE_ROOT = ".lake/tpcds/v2"           # runner=local; relative to the directory holding tiers.yml
 _TIER_KEYS = {"sf", "runner", "instance_type", "memory_limit", "memory_limit_sweep", "threads", "expect",
-              "query_timeout_s", "warm_repeats"}
+              "query_timeout_s", "warm_repeats", "enabled"}
 _DEFAULT_KEYS = {"lake_root", "query_timeout_s", "warm_repeats"}
 _UNITS = {"KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "KIB": 2**10, "MIB": 2**20, "GIB": 2**30}
 
@@ -53,6 +53,7 @@ class Tier:
     query_timeout_s: int
     warm_repeats: int
     expect: tuple[Expect, ...] = ()
+    enabled: bool = True                      # False: kept in tiers.yml, skipped by `make bench-all`
 
 
 def parse_byte_size(s: str) -> int:
@@ -104,5 +105,5 @@ def load_tiers(path: Path, account_id: str) -> dict[TierName, Tier]:
                 raise ValueError(f"tier {name}: bad expect {e}")
         tiers[TierName(name)] = Tier(TierName(name), sf, runner, limits, t.get("threads"),
                                      f"{lake_root}/sf={sf:g}", int(t["query_timeout_s"]), int(t["warm_repeats"]),
-                                     expect)
+                                     expect, bool(t.get("enabled", True)))
     return tiers

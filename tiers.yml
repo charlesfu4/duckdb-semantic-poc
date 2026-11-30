@@ -6,6 +6,8 @@
 # expect: predictions (guesses) a run can falsify. One entry per (query, outcome); optional memory_limit scopes
 # it to one cap of a sweep. outcome is ok | oom | timeout | error. `slbench report` lists every falsified one.
 # A query with no entry has no prediction.
+#
+# enabled: false keeps a tier defined but out of `make bench-all` (`make bench TIER=xl` still runs it).
 
 defaults:
   lake_root: "s3://sl-poc-lake-{account_id}/tpcds/v2"   # v2 = DuckDB 2.x dsdgen (TPC-DS v4 data); never mix with 1.x data
@@ -28,34 +30,44 @@ tiers:
     memory_limit: 12GB
     expect:
       - {query: customers_and_ytd_by_month, outcome: ok}
+      - {query: net_paid_by_category, outcome: ok}
 
-  m:                                # 2.6 GB measured. Fits in RAM many times over.
+  m:                                # 2.6 GB measured. Fits in RAM at 24GB; the sweep squeezes it until it doesn't.
     sf: 10
     runner: ec2
     instance_type: r7gd.xlarge      # 4 vCPU, 32 GiB, 237 GB NVMe
-    memory_limit: 24GB
+    memory_limit_sweep: [24GB, 4GB, 1GB, 512MB]   # data:RAM goes from 1:12 down to ~5:1; first failure per query is the finding
     expect:
-      - {query: customers_and_ytd_by_month, outcome: ok}
+      - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 24GB}
+      - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 4GB}
+      - {query: customers_and_ytd_by_month, outcome: oom, memory_limit: 512MB}   # count-distinct hash state, guess
+      - {query: net_paid_by_category, outcome: ok}                               # streaming scan + small group-by, guess
+      - {query: total_net_paid_by_month, outcome: ok}
 
-  l:                                # ~26 GB. Data ~ 1/5 of RAM.
+  l:                                # ~26 GB, on the same 32 GiB box as m: data ~ RAM, so the query working set decides.
     sf: 100
     runner: ec2
-    instance_type: r7gd.4xlarge     # 16 vCPU, 128 GiB, 950 GB NVMe
-    memory_limit: 100GB
+    instance_type: r7gd.xlarge      # 4 vCPU, 32 GiB, 237 GB NVMe (~26 GB raw + marts + spill fit)
+    memory_limit_sweep: [24GB, 12GB]
+    query_timeout_s: 3600
     expect:
-      - {query: customers_and_ytd_by_month, outcome: ok}
-      - {query: net_paid_by_category_asof, outcome: ok}
+      - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 24GB}
+      - {query: customers_and_ytd_by_month, outcome: oom, memory_limit: 12GB}   # guess: ~288M-row distinct state
+      - {query: net_paid_by_category, outcome: ok}
+      - {query: total_net_paid_by_month, outcome: ok}
 
-  xl:                               # ~78 GB. Data ~ 1/3 of RAM.
+  xl:                               # ~78 GB. Data ~ 1/3 of RAM. Disabled: not part of the agreed AWS scope.
+    enabled: false
     sf: 300
     runner: ec2
     instance_type: r7gd.8xlarge     # 32 vCPU, 256 GiB, 1900 GB NVMe
     memory_limit: 200GB
     expect:
       - {query: customers_and_ytd_by_month, outcome: ok}
-      - {query: net_paid_by_category_asof, outcome: ok}
+      - {query: net_paid_by_category, outcome: ok}
 
-  break:                            # ~260 GB. Same box as xl on purpose: data >= RAM, so this tier finds the cliff.
+  break:                            # ~260 GB. Same box as xl on purpose: data >= RAM, so this tier finds the cliff. Disabled.
+    enabled: false
     sf: 1000
     runner: ec2
     instance_type: r7gd.8xlarge
@@ -63,5 +75,5 @@ tiers:
     query_timeout_s: 3600
     expect:
       - {query: customers_and_ytd_by_month, outcome: oom}
-      - {query: net_paid_by_category_asof, outcome: oom, memory_limit: 50GB}
+      - {query: net_paid_by_category, outcome: oom, memory_limit: 50GB}
       - {query: total_net_paid_by_month, outcome: ok}
