@@ -40,6 +40,13 @@ saved_queries:
       group_by:
         - "TimeDimension('metric_time', 'month')"
 
+  - name: ytd_by_month_rollup
+    description: "The cumulative metric of customers_and_ytd_by_month, defined on a daily rollup instead of line grain."
+    query_params:
+      metrics: [store_net_paid_ytd_rollup]
+      group_by:
+        - "TimeDimension('metric_time', 'month')"
+
   - name: total_net_paid_by_month
     description: Derived metric over two facts.
     query_params:

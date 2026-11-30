@@ -6,3 +6,5 @@ dbt/target/
 dbt/logs/
 dbt/.user.yml
 __pycache__/
+.terragrunt-cache/
+.terraform.lock.hcl.bak

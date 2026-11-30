@@ -253,6 +253,11 @@ Merge of 2a and 2b (orchestrator):
 25. **Live apply (first AWS contact).** The runner unit failed `terragrunt plan` with `Unknown variable "dependency"` because its mock outputs were allowed only for `validate`, and the dependencies had no state yet. Mocks are now allowed for `plan` too; `apply` still reads real outputs. Apply order was network, lake, runner (13 + 3 + 8 resources), with no AccessDenied for the scoped role, so the tag-scoped policy of item 22 worked for create. The state bucket settings were untouched (`disable_bucket_update`). `make destroy` is still untested live.
 26. **Tier s ran live on the first attempt, with no fixes to user-data.** Spot r7gd.large in eu-north-1, 12 min wall. The NVMe mount, `uv` install on AL2023, dbt reading `s3://` Parquet via the instance role, and results sync to S3 all worked. All 6 oracles matched, and both refusals were `refused_as_expected`. `customers_and_ytd_by_month` takes ~43.7 s at SF1 against 0.06 to 0.47 s for the other five, so it is the first query to watch at tiers m and l. Still unproven: tiers m and l, the memory sweep and reader phases on EC2, the dead-man switch, and `make destroy`.
 
+Before tiers m and l (orchestrator):
+
+27. **Cumulative metrics on line-grain facts scale as rows x days.** MetricFlow compiles `store_net_paid_ytd` into a range join between every time-spine day and every raw fact row earlier in the year (`golden_sql/customers_and_ytd_by_month.sql`). It does not roll up to days first. Measured: 1.9 s at SF0.1 (laptop) and 43.7 s at SF1 (r7gd.large). The mitigation is a modelling choice: the daily rollup `fct_store_sales_daily`, with `store_net_paid_ytd_rollup` defined on it. It gives the same answer in 9 ms at SF0.1 (oracle match; saved query `ytd_by_month_rollup`). Both stay in the suite, so m and l show the cliff and the fix side by side.
+28. **Run time is bounded for m and l.** `warm_repeats: 2`. The reader phase runs at the first memory cap only (cli.py). `query_timeout_s` is 2400 on m and 1800 on l; it covers cold + warm + oracle for one query. Without this, tier m could pass the 6 h dead-man.
+
 ## Open questions and risks
 
 - Is synthetic TPC-DS acceptable as evidence for your stakeholders, or do they need one real dataset? If so, add NYC TLC HVFHV as a fixed-size *probe* on tier l, not as a tier.

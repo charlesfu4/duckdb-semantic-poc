@@ -38,24 +38,28 @@ tiers:
     runner: ec2
     instance_type: r7gd.xlarge      # 4 vCPU, 32 GiB, 237 GB NVMe
     memory_limit_sweep: [24GB, 4GB, 1GB, 512MB]   # data:RAM goes from 1:12 down to ~5:1; first failure per query is the finding
-    readers: [1, 4, 8]              # runs at every cap in the sweep; memory split across readers
+    readers: [1, 4, 8]              # at the first cap of the sweep only; memory split across readers
+    warm_repeats: 2
+    query_timeout_s: 2400            # per query, cold + warm runs + oracle; line-grain ytd ~7 min per execution (guess)
     expect:
       - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 24GB}
       - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 4GB}
       - {query: customers_and_ytd_by_month, outcome: oom, memory_limit: 512MB}   # count-distinct hash state, guess
       - {query: net_paid_by_category, outcome: ok}                               # streaming scan + small group-by, guess
       - {query: total_net_paid_by_month, outcome: ok}
+      - {query: ytd_by_month_rollup, outcome: ok}
 
   l:                                # ~26 GB, on the same 32 GiB box as m: data ~ RAM, so the query working set decides.
     sf: 100
     runner: ec2
     instance_type: r7gd.xlarge      # 4 vCPU, 32 GiB, 237 GB NVMe (~26 GB raw + marts + spill fit)
     memory_limit_sweep: [24GB, 12GB]
+    warm_repeats: 2
     readers: [1, 4]                 # 8 readers at SF100 would mostly measure queueing on 4 vCPU
-    query_timeout_s: 3600
+    query_timeout_s: 1800
     expect:
-      - {query: customers_and_ytd_by_month, outcome: ok, memory_limit: 24GB}
-      - {query: customers_and_ytd_by_month, outcome: oom, memory_limit: 12GB}   # guess: ~288M-row distinct state
+      - {query: customers_and_ytd_by_month, outcome: timeout}   # ~50B row pairs in the line-grain range join
+      - {query: ytd_by_month_rollup, outcome: ok}   # days x days, independent of fact rows
       - {query: net_paid_by_category, outcome: ok}
       - {query: total_net_paid_by_month, outcome: ok}
 

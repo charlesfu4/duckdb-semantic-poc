@@ -105,7 +105,7 @@ def run(tier_name: str, update_golden: bool = False) -> int:
             append(QueryResult(mctx, q.name, q.sql_sha256, q.compile_ms, o, classify_limiter(o, threads)),
                    str(RESULTS))
             bad += (isinstance(o, Ok) and not o.oracle_match) or (isinstance(o, Failed) and o.kind == "error")
-        if tier.readers != (1,):
+        if tier.readers != (1,) and memory_limit == tier.memory_limits[0]:   # readers at the first cap only: bounds run time
             bad += _run_readers(tier, suite, warehouse, mctx, threads)
     print(f"run_id={run_id} dbt_build_s={dbt_build_s:.1f} failures={bad}")
     return report(tier=tier_name) or int(bad > 0)

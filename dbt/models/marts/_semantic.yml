@@ -51,6 +51,20 @@ models:
         agg: count_distinct
         expr: customer_sk
 
+  - name: fct_store_sales_daily                      # HARDSHIP cumulative cost: see the model's header comment
+    semantic_model: {enabled: true, name: store_sales_daily}
+    agg_time_dimension: sold_on
+    primary_entity: store_sales_day
+    columns:
+      - name: sold_on
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: store_net_paid_daily
+        type: simple
+        agg: sum
+        expr: net_paid
+
   - name: fct_store_returns
     semantic_model: {enabled: true, name: store_returns}
     agg_time_dimension: returned_at
@@ -190,6 +204,10 @@ metrics:
   - name: store_net_paid_ytd
     type: cumulative
     input_metric: store_net_paid
+    grain_to_date: year
+  - name: store_net_paid_ytd_rollup                 # same answer as store_net_paid_ytd, from the daily rollup
+    type: cumulative
+    input_metric: store_net_paid_daily
     grain_to_date: year
   - name: total_net_paid                             # cross-channel: two facts, two agg_time_dimensions
     type: derived
