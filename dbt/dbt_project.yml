@@ -1,0 +1,15 @@
+name: sl_poc
+version: "1.0"
+profile: sl_poc
+model-paths: [models]
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  # Set by `slbench` from tiers.toml. Defaults make `dbt parse` work with no tier.
+  lake_root: "../.lake/tpcds/v2"
+  sf: "0.1"
+
+models:
+  sl_poc:
+    +materialized: table          # marts are native DuckDB tables on local NVMe; the semantic layer reads only these

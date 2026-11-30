@@ -1,0 +1,210 @@
+# Latest-spec semantic layer (dbt-core 1.12 OSS + MetricFlow 0.214). Each hardship is named where it is solved.
+models:
+  - name: time_spine
+    description: Day spine carrying the synthetic 4-4-5 fiscal calendar.
+    time_spine:
+      standard_granularity_column: date_day
+      custom_granularities:                 # HARDSHIP fiscal calendar: periods that do not align with months
+        - name: fiscal_year
+          column_name: fiscal_year
+        - name: fiscal_quarter
+          column_name: fiscal_quarter
+        - name: fiscal_period
+          column_name: fiscal_period
+    columns:
+      - name: date_day
+        granularity: day
+      - name: fiscal_year
+      - name: fiscal_quarter
+      - name: fiscal_period
+
+  - name: fct_store_sales
+    semantic_model: {enabled: true, name: store_sales}
+    agg_time_dimension: sold_at
+    columns:
+      - name: sale_line_id
+        entity: {type: primary, name: store_sale_line}
+      - name: item_id
+        entity: {type: foreign, name: item}          # natural key -> SCD2 as-of join to item_history
+      - name: customer_sk
+        entity: {type: foreign, name: customer}
+      - name: store_sk
+        entity: {type: foreign, name: store}
+      - name: sold_at
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: store_net_paid
+        type: simple
+        agg: sum
+        expr: net_paid
+      - name: store_net_profit
+        type: simple
+        agg: sum
+        expr: net_profit
+      - name: store_baskets                          # HARDSHIP many-to-many: a ticket spans many categories;
+        type: simple                                 # per-category baskets sum to ~7x the total (measured SF0.1)
+        agg: count_distinct
+        expr: ticket_number
+      - name: store_customers
+        type: simple
+        agg: count_distinct
+        expr: customer_sk
+
+  - name: fct_store_returns
+    semantic_model: {enabled: true, name: store_returns}
+    agg_time_dimension: returned_at
+    columns:
+      - name: return_line_id
+        entity: {type: primary, name: store_return_line}
+      - name: item_id
+        entity: {type: foreign, name: item}
+      - name: store_sk
+        entity: {type: foreign, name: store}
+      - name: customer_sk
+        entity: {type: foreign, name: customer}
+      - name: returned_at
+        granularity: day
+        dimension: {type: time}
+      - name: sold_at
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: store_return_amt                       # returns booked in the period they happened
+        type: simple
+        agg: sum
+        expr: return_amt
+      - name: store_return_amt_by_sale_date          # HARDSHIP time attribution: same column, other clock
+        type: simple
+        agg: sum
+        expr: return_amt
+        agg_time_dimension: sold_at
+
+  - name: fct_inventory
+    semantic_model: {enabled: true, name: inventory}
+    agg_time_dimension: snapshot_at
+    columns:
+      - name: inventory_snapshot_id
+        entity: {type: primary, name: inventory_snapshot}
+      - name: item_id
+        entity: {type: foreign, name: item}
+      - name: warehouse_sk
+        entity: {type: foreign, name: warehouse}
+      - name: snapshot_at
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: units_on_hand                          # HARDSHIP semi-additive: last snapshot in the period,
+        type: simple                                 # summed across items/warehouses only
+        agg: sum
+        expr: quantity_on_hand
+        non_additive_dimension:
+          name: snapshot_at
+          window_agg: max
+
+  - name: fct_catalog_sales
+    semantic_model: {enabled: true, name: catalog_sales}
+    agg_time_dimension: sold_at
+    columns:
+      - name: catalog_line_id
+        entity: {type: primary, name: catalog_line}
+      - name: bill_customer_sk
+        entity: {type: foreign, name: bill_customer}   # HARDSHIP role-playing dimension
+      - name: ship_customer_sk
+        entity: {type: foreign, name: ship_customer}
+      - name: sold_at
+        granularity: day
+        dimension: {type: time}
+      - name: shipped_at
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: catalog_net_paid
+        type: simple
+        agg: sum
+        expr: net_paid
+      - name: catalog_net_paid_by_ship_date
+        type: simple
+        agg: sum
+        expr: net_paid
+        agg_time_dimension: shipped_at
+
+  - name: dim_item_history                           # HARDSHIP SCD2. Dimension-only: SCD2 semantic models
+    semantic_model: {enabled: true, name: item_history}   # cannot hold simple metrics (dbt docs).
+    primary_entity: item
+    columns:
+      - name: item_id
+        entity: {type: natural, name: item}
+      - name: valid_from
+        granularity: day
+        dimension:
+          type: time
+          validity_params: {is_start: true}
+      - name: valid_to
+        granularity: day
+        dimension:
+          type: time
+          validity_params: {is_end: true}
+      - name: category
+        dimension: {type: categorical}
+      - name: brand
+        dimension: {type: categorical}
+
+  - name: dim_customer
+    semantic_model: {enabled: true, name: customer}
+    columns:
+      - name: customer_sk
+        entity: {type: primary, name: customer}
+      - name: bill_customer_sk
+        entity: {type: unique, name: bill_customer}
+      - name: ship_customer_sk
+        entity: {type: unique, name: ship_customer}
+      - name: birth_country
+        dimension: {type: categorical}
+      - name: preferred_flag
+        dimension: {type: categorical}
+
+  - name: dim_store
+    semantic_model: {enabled: true, name: store}
+    columns:
+      - name: store_sk
+        entity: {type: primary, name: store}
+      - name: state
+        dimension: {type: categorical}
+      - name: store_name
+        dimension: {type: categorical}
+
+  - name: dim_warehouse
+    semantic_model: {enabled: true, name: warehouse}
+    columns:
+      - name: warehouse_sk
+        entity: {type: primary, name: warehouse}
+      - name: state
+        dimension: {type: categorical}
+
+metrics:
+  # HARDSHIP multi-fact / chasm trap: numerator and denominator come from different facts. MetricFlow
+  # aggregates each fact to the requested grain first, then joins; a hand-written sales-join-returns does not.
+  - name: store_return_rate
+    type: ratio
+    numerator: store_return_amt
+    denominator: store_net_paid
+  - name: store_return_rate_cohort
+    type: ratio
+    numerator: store_return_amt_by_sale_date
+    denominator: store_net_paid
+  # Ratio of sums, never average of per-row ratios.
+  - name: store_margin
+    type: ratio
+    numerator: store_net_profit
+    denominator: store_net_paid
+  - name: store_net_paid_ytd
+    type: cumulative
+    input_metric: store_net_paid
+    grain_to_date: year
+  - name: total_net_paid                             # cross-channel: two facts, two agg_time_dimensions
+    type: derived
+    expr: store_net_paid + catalog_net_paid
+    input_metrics:
+      - name: store_net_paid
+      - name: catalog_net_paid

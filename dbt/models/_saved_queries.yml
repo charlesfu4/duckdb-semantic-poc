@@ -1,0 +1,48 @@
+# The benchmark suite IS this list. Consumers and the harness run the same names.
+# Every entry needs dbt/oracles/<name>.sql (hand-written, MetricFlow-independent); `slbench` refuses to run otherwise.
+saved_queries:
+  - name: return_rate_by_state_year
+    description: Chasm trap. Two facts, one ratio, grouped by a shared dimension.
+    query_params:
+      metrics: [store_net_paid, store_return_amt, store_return_rate, store_return_rate_cohort]
+      group_by:
+        - "Dimension('store__state')"
+        - "TimeDimension('metric_time', 'year')"
+
+  - name: on_hand_by_fiscal_period_warehouse
+    description: Semi-additive measure on a custom (4-4-5) granularity.
+    query_params:
+      metrics: [units_on_hand]
+      group_by:
+        - "TimeDimension('metric_time', 'fiscal_period')"
+        - "Dimension('warehouse__state')"
+
+  - name: net_paid_by_category_asof
+    description: SCD2 as-of join from a fact on the natural key.
+    query_params:
+      metrics: [store_net_paid, store_margin, store_baskets]
+      group_by:
+        - "Dimension('item__category')"
+        - "TimeDimension('metric_time', 'fiscal_year')"
+
+  - name: catalog_by_ship_vs_bill_country
+    description: Role-playing dimension, two roles in one query.
+    query_params:
+      metrics: [catalog_net_paid]
+      group_by:
+        - "Dimension('bill_customer__birth_country')"
+        - "Dimension('ship_customer__birth_country')"
+
+  - name: customers_and_ytd_by_month
+    description: Count-distinct (non-additive) next to a cumulative grain-to-date metric; heaviest hash state.
+    query_params:
+      metrics: [store_customers, store_net_paid_ytd]
+      group_by:
+        - "TimeDimension('metric_time', 'month')"
+
+  - name: total_net_paid_by_month
+    description: Derived metric over two facts.
+    query_params:
+      metrics: [total_net_paid]
+      group_by:
+        - "TimeDimension('metric_time', 'month')"

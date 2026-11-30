@@ -1,0 +1,17 @@
+[project]
+name = "sl-poc"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+# Versions verified together on 2026-11-30 (probe: dbt parse, mf validate-configs, mf query on TPC-DS SF0.1).
+# dbt-metricflow 0.16.0 pins dbt-core>=1.11,<1.13, so dbt v2 / Fusion is out of reach for the OSS mf path.
+dependencies = [
+  "dbt-core==1.12.7",
+  "dbt-duckdb==1.11.1",
+  "duckdb==2.0.1",
+  "dbt-metricflow==0.16.0",   # pulls metricflow==0.214.0 (Apache-2.0 since 0.209.0)
+  "boto3",
+  "psutil",
+]
+
+[project.scripts]
+slbench = "slbench.cli:main"

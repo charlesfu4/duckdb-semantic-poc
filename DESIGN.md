@@ -1,0 +1,234 @@
+# Candidate A: one semantic layer, one generator, scale as the only variable
+
+## Problem
+
+The PoC must produce evidence for two claims. First, a semantic layer defined once in dbt can answer hard analytical questions correctly on DuckDB. Second, DuckDB on AWS keeps doing so as data grows, and we learn where it stops. The shape is non-obvious because the two claims fight each other when datasets change per tier. If tier S is jaffle-shop and tier L is NYC taxi, a slow or wrong answer at L could come from the data, the model, or the scale, and the same queries cannot run at every tier. Constraints from grounding: AWS `eu-north-1`, Terragrunt with the existing state bucket `ccfu-terragrunt-state-v1` and lock table, `uv` for Python, dbt-duckdb, one person can rebuild and tear it down, and the result must be measured.
+
+## Usage (caller's view)
+
+### Operator: run the proof
+
+```sh
+make infra                 # once: VPC (no NAT), S3 bucket, IAM, launch template, budget alarm
+make bench TIER=xs         # laptop, ~1 min: generate SF0.1, dbt build, run suite, check oracles
+make bench TIER=l          # spot r7gd.4xlarge: generate SF100 to S3 if missing, build, run, self-terminate
+make bench-all             # xs s m l xl
+make bench TIER=break      # SF1000 on the xl box with a memory_limit sweep; failures are findings
+make report                # one table: saved query x tier -> oracle_match, cold, warm p50, RSS, spill, status
+make destroy               # pulls results/ locally, reaps instances, terragrunt destroy
+```
+
+`make bench` is the whole interface. The tier picks the scale factor, the box, and the memory cap. The dbt project, the semantic YAML, and the query suite are identical at every tier, and the harness proves it. The compiled SQL hash must equal `golden_sql/<query>.sql` at every tier.
+
+### Consumer: ask the semantic layer
+
+On a built tier (or the laptop at `xs`), from `dbt/`:
+
+```sh
+# 1. Chasm trap: return rate by store state and year, two facts, period and cohort attribution.
+mf query --saved-query return_rate_by_state_year
+
+# 2. Semi-additive on a fiscal calendar: closing stock per 4-4-5 period. A naive SUM is ~260x too big.
+mf query --metrics units_on_hand --group-by metric_time__fiscal_period,warehouse__state
+
+# 3. SCD2 as-of: revenue by the category the item had *when sold*, 2001 onward.
+mf query --metrics store_net_paid,store_margin --group-by item__category,metric_time__fiscal_year \
+  --where "{{ TimeDimension('metric_time', 'day') }} >= '2001-01-01'"
+```
+
+All three ran on TPC-DS SF0.1 in this session. The saved queries behind 1 and 2, and the unfiltered form of 3 (`net_paid_by_category_asof`), matched hand-written oracle SQL row for row (measured, see Evidence).
+
+### Results a reader gets
+
+```text
+saved_query                       tier  sf    oracle  cold_ms  warm_p50  peak_rss  spill   status
+return_rate_by_state_year         m     10    match   ...      ...       ...       0       ok
+net_paid_by_category_asof         break 1000  -       ...      -         ...       ...     oom @100GB
+```
+
+## Shape
+
+### Load-bearing decisions
+
+1. **The dataset is TPC-DS at every tier.** Only the scale factor moves (0.1 → 1000, a 10,000x range). TPC-DS already contains most of the hardships, and they are measured, not assumed. The ones it lacks (fiscal calendar, cohort attribution) are added in dbt models. See the hardship matrix.
+2. **The semantic layer is MetricFlow OSS through `mf`, on dbt-core 1.12 with the latest YAML spec.** MetricFlow is Apache-2.0 from 0.209.0 ([dbt Labs](https://www.getdbt.com/blog/dbt-labs-affirms-commitment-to-open-semantic-interchange-by-open-sourcing-metricflow)). `dbt-metricflow` 0.16.0 pins `dbt-core>=1.11,<1.13` ([PyPI](https://pypi.org/project/dbt-metricflow/)), which rules out dbt v2. The pins in `sketch/pyproject.toml` were installed together in this session, and `mf validate-configs` passed with 0 errors on the full sketch YAML.
+3. **Raw lives in S3 as Parquet. Marts are native DuckDB tables on instance-store NVMe. The semantic layer reads only the marts.** S3 is the durable, re-creatable source of truth. The local file is the serving copy, and NVMe is the spill disk. The warehouse file has the same name on every tier, so MetricFlow renders byte-identical SQL.
+4. **There is one ephemeral spot EC2 box per run, sized by tier, and it terminates itself.** There is no server, no NAT, and no long-lived compute. Terraform owns only what outlives a run: bucket, IAM, launch template, budget.
+5. **Correctness is part of the benchmark.** Every saved query has a hand-written oracle (`dbt/oracles/<name>.sql`) that is run and compared at every tier. A saved query without an oracle fails before any timing, and so does an oracle without a saved query. An optional `traps/<name>.sql` holds the naive SQL a person would write. The report shows how wrong it is, which is the argument for having a semantic layer.
+
+### Tiers (`sketch/tiers.toml` is the single source)
+
+| Tier | SF | store_sales rows | Raw Parquet (zstd) | Where it runs | memory_limit | Data : RAM |
+|---|---|---|---|---|---|---|
+| xs | 0.1 | 288,464 (measured) | ~30 MB (est.) | laptop / CI | 4GB | tiny |
+| s | 1 | 2,880,404 (measured) | ~0.26 GB (est.) | r7gd.large, 16 GiB, 118 GB NVMe | 12GB | 1:60 |
+| m | 10 | ~28.8M (est.) | 2.6 GB (measured) | r7gd.xlarge, 32 GiB, 237 GB | 24GB | 1:12 |
+| l | 100 | ~288M (est.) | ~26 GB (est.) | r7gd.4xlarge, 128 GiB, 950 GB | 100GB | 1:5 |
+| xl | 300 | ~864M (est.) | ~78 GB (est.) | r7gd.8xlarge, 256 GiB, 1900 GB | 200GB | 1:3 |
+| break | 1000 | ~2.88B ([Huawei](https://support.huaweicloud.com/intl/en-us/pwp-910-dws/dws_13_00018.html)) | ~260 GB (est.) | same r7gd.8xlarge | 200 → 100 → 50GB sweep | ≥1:1 |
+
+The instance sizes come from [AWS R7g](https://aws.amazon.com/ec2/instance-types/r7g/). R7gd is available in Stockholm ([AWS](https://aws.amazon.com/about-aws/whats-new/2023/12/amazon-ec2-c7gd-m7gd-r7gd-instances-regions)). Inventory grows sublinearly: 11.7M rows at SF1 (measured) against 783M at SF1000 ([Doris](https://doris.apache.org/docs/benchmark/tpcds)). The `break` tier uses the same box as `xl` on purpose. Holding hardware fixed while data passes RAM, then shrinking `memory_limit`, finds the cliff per query.
+
+The data comes from one path. `CALL dsdgen(sf)` runs with the pinned DuckDB on the tier's own box, then `COPY` writes zstd Parquet in rotated files (`FILE_SIZE_BYTES`, verified) to `s3://sl-poc-lake-<acct>/tpcds/v2/sf=<sf>/<table>/`. A `_manifest.json` is written last, so a re-run skips generation (idempotent). A crash leaves no manifest and the prefix is overwritten. DuckDB publishes pre-generated `.db` files up to SF300, but they are DuckDB 1.x data. 2.x generates different TPC-DS v4 data ([DuckDB tpcds docs](https://duckdb.org/docs/1.5/core_extensions/tpcds)), so mixing them would break cross-tier comparison. They are rejected.
+
+### Hardship matrix (TPC-DS, measured at SF1/SF0.1 in this session)
+
+| Hardship | Where it lives in TPC-DS | Measured fact | Semantic definition |
+|---|---|---|---|
+| Multi-fact / chasm trap | store_sales vs store_returns | naive sales⋈returns on (state, year) inflates net_paid ~4,900x at SF0.1 | ratio metric over two semantic models; MF aggregates each then joins (null-safe) |
+| Time attribution | returns have a return date and an originating sale date | 1998 TN return rate is 3.1% by period vs 5.4% by cohort | two simple metrics on one column with different `agg_time_dimension` |
+| Semi-additive | inventory, weekly snapshot | naive sum 111.5M vs ~430k per quarter at SF0.1 | `non_additive_dimension: {name: snapshot_at, window_agg: max}` |
+| SCD2 | item: 9,000 natural keys, 18,000 versions; 63% change category | 7% of sales reference a version not valid on the sale date; Books 50.13M as-of vs 51.00M by surrogate | dimension-only model, `entity type: natural`, `validity_params` |
+| SCD2 boundary bug | rec_end_date is inclusive | the next version starts the next day | dbt shifts `valid_to = rec_end_date + 1` (MF is half-open) |
+| Role-playing dimension | catalog_sales bill vs ship customer | differ on 10.9% of lines | `unique` entities `bill_customer`, `ship_customer` on dim_customer |
+| Many-to-many / non-additive distinct | a ticket spans many categories | 24,000 baskets total vs ~16k *per* category | `count_distinct` grouped through the item join |
+| Fiscal calendar | date_dim `d_fy_*` = calendar (0 of 73,049 differ) | none native, so synthesized | 4-4-5 `custom_granularities` on the time spine |
+| Null foreign keys | ~4.5% of store_sales have no date or customer | 11.39M (2.4%) lands in a null `metric_time` bucket | kept, not filtered; oracles join null-safely |
+| Cumulative / derived | store + catalog channels | n/a | `grain_to_date: year`; derived `input_metrics` |
+
+What the hardest three look like (from `sketch/dbt/models/marts/_semantic.yml`, validated):
+
+```yaml
+# Semi-additive closing balance on a 4-4-5 calendar
+- name: fct_inventory
+  semantic_model: {enabled: true, name: inventory}
+  agg_time_dimension: snapshot_at
+  columns:
+    - {name: inventory_snapshot_id, entity: {type: primary, name: inventory_snapshot}}
+    - {name: item_id, entity: {type: foreign, name: item}}
+    - {name: warehouse_sk, entity: {type: foreign, name: warehouse}}
+    - {name: snapshot_at, granularity: day, dimension: {type: time}}
+  metrics:
+    - name: units_on_hand
+      type: simple
+      agg: sum
+      expr: quantity_on_hand
+      non_additive_dimension: {name: snapshot_at, window_agg: max}
+
+# SCD2: dimension-only (SCD2 models cannot hold simple metrics), joined as-of on the natural key
+- name: dim_item_history
+  semantic_model: {enabled: true, name: item_history}
+  primary_entity: item
+  columns:
+    - {name: item_id, entity: {type: natural, name: item}}
+    - {name: valid_from, granularity: day, dimension: {type: time, validity_params: {is_start: true}}}
+    - {name: valid_to,   granularity: day, dimension: {type: time, validity_params: {is_end: true}}}
+    - {name: category, dimension: {type: categorical}}
+
+# Chasm trap + time attribution: one column, two clocks, two ratios
+- name: fct_store_returns
+  agg_time_dimension: returned_at
+  metrics:
+    - {name: store_return_amt, type: simple, agg: sum, expr: return_amt}
+    - {name: store_return_amt_by_sale_date, type: simple, agg: sum, expr: return_amt, agg_time_dimension: sold_at}
+metrics:
+  - {name: store_return_rate,        type: ratio, numerator: store_return_amt,              denominator: store_net_paid}
+  - {name: store_return_rate_cohort, type: ratio, numerator: store_return_amt_by_sale_date, denominator: store_net_paid}
+```
+
+MetricFlow refuses foreign-to-foreign and primary-to-foreign joins as fan-out ([join logic](https://docs.getdbt.com/docs/build/join-logic)). Fan-out protection is therefore structural. The design's job is to model entities correctly, not to police SQL.
+
+### Core types (`sketch/slbench/`)
+
+- **`tiers.Tier`** is frozen. It holds `sf`, `runner: LocalRunner | Ec2Runner`, `memory_limits` (a one-item tuple, or the sweep), `lake_prefix` (derived from `lake_root` + `sf`, never configured), timeouts, and repeats. `load_tiers` is the only validator.
+- **`suite.SuiteQuery`** holds a saved-query name, the MetricFlow SQL with its hash and `compile_ms`, the oracle SQL, and an optional trap SQL. `load_suite` compiles in-process with `MetricFlowEngine.explain(MetricFlowQueryRequest.create(saved_query_name=...))`, so compile time excludes CLI start-up. It raises `SuiteError` before any timing if the saved-query set and the oracle set differ, or if SQL drifts from golden.
+- **`record.QueryResult`** holds a `RunContext`, `saved_query`, `sql_sha256`, `compile_ms`, and `outcome: Ok | Failed`. `Ok` carries `oracle_match`, `trap_rel_error`, cold, warm p50/p95, peak RSS, and peak spill. `Failed.kind` is `oom | timeout | error`. A failure is a typed result, not a crash. Each run appends to its own `results/run_id=.../results.jsonl`, so concurrent tiers never share a file.
+- **`measure.measure`** runs each query in a child process so a kernel OOM kill becomes `Failed("oom")`. It is the only module that measures anything.
+
+Flow: `cli.run` → `lake.ensure_tpcds` (idempotent) → `dbt build` (timed) → `suite.load_suite` → for each memory_limit and query, `measure` → `record.append`. Tracing it takes three files.
+
+**Interface depth.** The public surface is `make bench TIER=…` plus `make report`. Behind it sit generation, caching, EC2 lifecycle, compile/execute split, cache dropping, OOM capture, oracle comparison, and golden-SQL drift detection. Tier config exposes only scale, box, and memory cap. Internal stages like the generator or file layout are not configurable.
+
+### Where DuckDB is expected to break, and what the design does
+
+These are predictions (guesses) unless marked as measured.
+
+1. **Generation, not querying, is first.** `dsdgen` is single-threaded: 131 s of wall time against 130 s of user CPU at SF10 (measured). Linear extrapolation gives ~22 min at SF100, ~65 min at SF300, and ~3.6 h at SF1000. The design generates once per SF, caches behind a manifest, and records `generate_s` as a result.
+2. **Count-distinct and multi-blocking-operator plans.** `store_customers` and `store_baskets` keep large hash states. The semi-additive plan is a self-join plus a time-spine join plus a group-by, and the SCD2 plan is an inequality join. DuckDB spills joins, aggregates, sorts, and windows, but "queries with multiple blocking operators may still run out of memory" ([DuckDB tuning](https://duckdb.org/docs/1.5/guides/performance/how_to_tune_workloads)). The design response: `temp_directory` on NVMe, `preserve_insertion_order=false` (verified to apply via the profile), the `break` memory sweep, and peak spill recorded per query. If the SCD2 as-of join is the first to fail, the fallback lives in dbt, not the semantic layer. Materialize `category_at_sale` onto the fact so MetricFlow sees a plain categorical. That fallback is not built until a result demands it.
+3. **dbt build at SF1000.** CTAS of ~2.9B fact rows joined to item and date writes a DuckDB file roughly the size of the raw data onto 1.9 TB NVMe. `dbt_build_s` and `warehouse_bytes` are recorded per tier.
+4. **Concurrency is out of scope, and the report says so.** DuckDB allows one writer process. This PoC measures single-consumer latency. A shared multi-user semantic-layer endpoint is where DuckDB-as-server breaks first (guess), and nothing here proves otherwise.
+
+### AWS footprint, cost, teardown
+
+| Resource | Lifetime | Cost |
+|---|---|---|
+| VPC, 3 public subnets, S3 gateway endpoint, no NAT | `make infra` → `destroy` | $0 idle |
+| S3 bucket `sl-poc-lake-<acct>`: `tpcds/`, `code/` (14-day expiry), `results/` | same | ~367 GB at all tiers incl. break ≈ $8–9/month (est. at ~$0.023/GB-mo list; check eu-north-1) |
+| IAM role + instance profile (S3 bucket-scoped, SSM), SG with no ingress, launch template (AL2023 arm64) | same | $0 |
+| AWS Budget alarm at 80% of $50 on tag `Project=sl-poc` | same | $0 |
+| Spot r7gd box per run, `shutdown -h +360` dead-man, `InstanceInitiatedShutdownBehavior=terminate` | one run | on-demand ≈ $0.144/h (large), $0.287/h (xlarge) ([devzero](https://www.devzero.io/instances/aws/regions/eu-north-1)); 4xlarge ≈ $1.15/h and 8xlarge ≈ $2.30/h by linear scaling (est.) |
+
+A full sweep, priced on-demand with guessed durations, comes to about $25. That is s $0.07 + m $0.22 + l $1.7 + xl $7 + break $14. Spot lowers it, and the public IPv4 charge is negligible. Idle cost is S3 only.
+
+Teardown is `make destroy`. It pulls `results/` to the laptop, runs `slbench reap` to terminate every instance tagged `Project=sl-poc`, then runs `terragrunt run --all destroy`. The bucket has `force_destroy = true` because its only irreplaceable content was just pulled. The state keys live under `sl-poc/` in the existing state bucket.
+
+### What the system deliberately does not do
+
+It runs no semantic-layer server: the dbt Semantic Layer APIs stay proprietary, and `mf` is the OSS consumer. It does not use Airflow/Cosmos, because a one-shot benchmark needs no scheduler. It uses no DuckLake or Iceberg. It does not support datasets other than TPC-DS. It does not run multi-user load tests.
+
+## Synthesis decision
+
+Arena: two runners (A on opus, B on sonnet), cross-judged by fable. The judge and the picker both chose **A as the base**. A ran the same saved queries at every tier and checked them against oracles, its YAML passes `mf validate-configs` on the latest spec, and its instance family (r7gd) is offered in eu-north-1.
+
+Both runners reached the same core design without seeing each other's work: TPC-DS as the scale ladder, OSS MetricFlow, a disposable EC2 box per tier, and an oracle per query. That agreement supports the design, so no runner's design was averaged with the other.
+
+Grafted from B:
+
+1. **Refusal rows.** `refusals.yml` lists queries MetricFlow must reject. One example is `units_on_hand` grouped by `store__state`, because inventory has no store entity. Each one is recorded as `refused_as_expected` or as a failure. This proves the fan-out protection works instead of assuming it.
+2. **Predictions as data, and a limiter per result.** Each tier gets `expect:` entries in `tiers.yml`. Every `QueryResult` carries a `limiter` (cpu / io / spill / single_thread / none), classified by a pure function. The report lists which predictions a run proved false.
+3. **`tiers.yml` instead of `tiers.toml`.** Terragrunt reads the same file with `yamldecode`. Terraform has no TOML decoder, so a TOML file would mean a second, hand-synced list of instance types.
+4. **A real-data probe, not a tier.** NYC TLC HVFHV runs as an optional probe on tier `l`. It adds role-playing pickup/dropoff zones, schema drift absorbed by `union_by_name`, and dirty timestamps. It is designed, but not built in the first implementation unit.
+5. **A weighted many-to-many bridge** is noted as a follow-up. TPC-DS covers many-to-many only through count-distinct baskets.
+
+Rejected from B:
+
+- The legacy spec on dbt-core 1.11. A showed the latest spec validates on 1.12.
+- The `r6id` instances. eu-north-1 doesn't offer them (the judge checked with `describe-instance-type-offerings`).
+- One Terragrunt unit per tier.
+- A storage axis (S3 vs local) on every query. That would be a second way to run each query.
+- A separate `mini` semantic model set. It would make the xs tier run different queries from the others.
+
+The judge also found that A had 6 saved queries but only 3 oracles. The first implementation unit closes that gap: the oracle-pairing rule stays, and the missing oracles get written.
+
+## Tradeoffs accepted
+
+- We accept synthetic TPC-DS data in exchange for one controlled variable (scale), exact oracles, and identical SQL at every tier. Real-world messiness is covered by TPC-DS's own measured dirt: nulls, SCD2 violations, and inclusive end dates.
+- We accept two synthesized hardships in dbt (the 4-4-5 calendar and cohort attribution via `sold_at` on returns). They are real modeling work a team would do, and TPC-DS lacks them natively.
+- We accept dbt-core 1.12 and the Python adapter, not dbt v2. OSS MetricFlow pins dbt-core below 1.13, and v2 catalogs are not in the Python adapter ([DuckDB blog](https://duckdb.org/2026/09/22/dbt-fusion)).
+- We accept materializing marts on local NVMe, which costs build time per run, in exchange for measuring DuckDB rather than S3 latency. The build time is reported, not hidden.
+- We accept not using DuckDB's pre-generated `.db` files, which would save hours, so that every tier comes from one generator version.
+- We accept running the oracle at every tier, which roughly doubles runtime, because "correct at SF1" says nothing about "correct at SF1000" when spilling paths differ.
+
+## Alternatives considered
+
+- **A different dataset per tier** (jaffle → NYC TLC → TPC-DS). Rejected because it varies three things at once and cannot run one suite across tiers. NYC TLC is not a knob. It is fixed monthly files (yellow 2024-01 is 50 MB and HVFHV 2024-01 is 473 MB, measured by HEAD on the TLC CDN), its S3 bucket refuses anonymous listing (measured), and its hardships (role-playing pickup/dropoff zones) are a subset of TPC-DS's.
+- **Cube, or boring-semantic-layer/Ibis.** Cube's pre-aggregation cache would measure Cube, not DuckDB, and it adds a server. BSL is not dbt-native. Both expose more to the operator for less evidence about dbt.
+- **Lambda or Fargate compute.** Lambda caps at 10,240 MB memory and 10 GB `/tmp` ([AWS](https://docs.aws.amazon.com/lambda/latest/dg/configuration-ephemeral-storage.html)), so it ends at tier m. Fargate tops out at 200 GiB ephemeral EBS ([AWS](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_EphemeralStorage.html)), has no local NVMe for spill, and offers 244 GiB at best on 32 vCPU ([AWS](https://aws.amazon.com/about-aws/whats-new/2026/06/amazon-ecs-fargate-32vcpu)). The EC2 r7gd box offers 1.9 TB NVMe at 256 GiB.
+- **Serving directly from S3 Parquet, DuckLake, or Iceberg.** This measures object-store latency and catalog plumbing, not the semantic layer. DuckLake/Iceberg catalogs in dbt need v2 ([dbt docs](https://docs.getdbt.com/docs/build/iceberg/adapters/duckdb-iceberg-support)), which MetricFlow OSS cannot use. It is a good follow-up once the scale curve exists.
+- **MotherDuck.** It is not self-hosted on AWS, which is the claim under test.
+
+## Implementation reconciliation
+
+*Empty until Phase D.*
+
+## Open questions and risks
+
+- Is synthetic TPC-DS acceptable as evidence for your stakeholders, or do they need one real dataset? If so, add NYC TLC HVFHV as a fixed-size *probe* on tier l, not as a tier.
+- `dsdgen` memory at SF1000 is unmeasured. If it fails on the 8xlarge, should `break` drop to SF600 or use the TPC kit's parallel `dsdgen`, which needs a TPC licence click-through?
+- Should SCD2 default to *as-of sale* (current design) or *as-recorded* (surrogate key)? They differ by ~1.7% on Books at SF0.1. That is a business definition, not a technical one.
+- The `non_additive_dimension` window takes the latest snapshot across all warehouses in the period, matching the oracle. If a warehouse misses the last snapshot, its stock reads as zero. Add `group_by: [warehouse]` (latest per warehouse) instead?
+- DuckDB 2.0.1 is LTS to Oct 2027 ([DuckDB](https://duckdb.org/2026/10/21/announcing-duckdb-200)). Your laptop CLI is 1.5.5. Pin the CLI to 2.0.1 too, so local and AWS data match?
+- The S3 module version (`4.6.0`) and `terragrunt run --all` syntax on Terragrunt 0.96 were not checked in this session.
+
+## Evidence gathered this session
+
+All runs were local and no AWS resources were created. On TPC-DS, with DuckDB CLI 1.5.5 at SF1 and SF10, and Python duckdb 2.0.1 at SF0.1:
+
+- `dbt-core 1.12.7`, `dbt-duckdb 1.11.1`, `duckdb 2.0.1`, and `dbt-metricflow 0.16.0` / `metricflow 0.214.0` installed together. `dbt build` passed 9/9 and `mf validate-configs` reported 0 errors on the sketch project, including the latest-spec `semantic_model`, `non_additive_dimension.window_agg`, `custom_granularities`, `validity_params`, `unique` role entities, `input_metrics` derived, and saved queries.
+- All 6 saved queries executed. The oracles for `return_rate_by_state_year`, `on_hand_by_fiscal_period_warehouse`, and `net_paid_by_category_asof` matched MetricFlow row for row: 14/14, 60/60, and 67/67. The first oracle attempt diffed because of null keys, which showed that MetricFlow joins multi-fact results null-safely.
+- The SCD2 join in the compiled SQL is on `metric_time__day` (day grain), confirmed in `sketch/golden_sql/net_paid_by_category_asof.sql`.
+- dsdgen SF10 took 131 s and peaked at 2.7 GB RSS under a 4GB cap. Parquet export took 24 s, and the zstd output was 2.6 GB.
+
+## Next implementation step
+
+Implement `slbench.suite.load_suite` and `slbench.measure.measure` against the local `xs` tier. Drop the `sketch/dbt` project into the repo and make `make bench TIER=xs` print the report table with three `oracle_match=true` rows before writing any AWS code.

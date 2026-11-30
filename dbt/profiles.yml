@@ -1,0 +1,18 @@
+sl_poc:
+  target: bench
+  outputs:
+    bench:
+      type: duckdb
+      # Same file name on every tier, so MetricFlow renders byte-identical SQL ("warehouse"."main"."fct_*")
+      # at every scale. slbench asserts that against golden_sql/.
+      path: "{{ env_var('SL_WAREHOUSE_DIR', '../.warehouse') }}/warehouse.duckdb"
+      threads: "{{ env_var('SL_THREADS', '4') | int }}"
+      extensions: [httpfs, tpcds]
+      settings:
+        memory_limit: "{{ env_var('SL_MEMORY_LIMIT', '4GB') }}"
+        temp_directory: "{{ env_var('SL_WAREHOUSE_DIR', '../.warehouse') }}/spill"
+        preserve_insertion_order: false
+      secrets:
+        - type: s3
+          provider: credential_chain      # instance profile on EC2, ~/.aws locally
+          region: eu-north-1

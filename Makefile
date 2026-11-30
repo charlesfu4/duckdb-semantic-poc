@@ -1,0 +1,24 @@
+# The whole user surface. Every target is a thin call into `slbench`.
+TIER ?= xs
+
+infra:            ## one-time: bucket, IAM, launch template, budget alarm
+	cd infra/live/sl-poc && terragrunt run --all apply
+
+bench:            ## ensure data for TIER, build marts, run suite, write results
+	uv run slbench launch --tier $(TIER)      # TIER with runner=local runs in-process; ec2 tiers launch a self-terminating spot box
+
+bench-all:
+	for t in xs s m l xl; do $(MAKE) bench TIER=$$t || exit 1; done
+
+query:            ## ad-hoc consumer query against the last built TIER on this machine
+	cd dbt && uv run mf query $(ARGS)
+
+report:           ## scale curve + correctness table from every results.jsonl
+	uv run slbench report
+
+reap:             ## kill any runner instance still alive (belt and braces)
+	uv run slbench reap
+
+destroy: reap     ## pulls results locally first, then deletes everything
+	uv run slbench report --pull-only
+	cd infra/live/sl-poc && terragrunt run --all destroy

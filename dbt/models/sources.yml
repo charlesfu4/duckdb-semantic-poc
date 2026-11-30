@@ -1,0 +1,15 @@
+sources:
+  - name: tpcds
+    description: Raw TPC-DS tables written by `slbench` (dsdgen -> Parquet, zstd, rotated files).
+    meta:
+      external_location: "{{ var('lake_root') }}/sf={{ var('sf') }}/{name}/*.parquet"
+    tables:
+      - name: store_sales
+      - name: store_returns
+      - name: catalog_sales
+      - name: inventory
+      - name: item
+      - name: customer
+      - name: store
+      - name: warehouse
+      - name: date_dim

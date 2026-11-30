@@ -1,0 +1,92 @@
+# Everything a bench run needs that outlives one run. The instance itself is launched by slbench.
+
+variable "vpc_id" { type = string }
+variable "subnet_ids" { type = list(string) }
+variable "lake_bucket_arn" { type = string }
+variable "monthly_budget_usd" { type = number }
+variable "budget_alert_email" { type = string }
+
+data "aws_ssm_parameter" "al2023_arm64" {
+  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+}
+
+resource "aws_iam_role" "runner" {
+  name               = "sl-poc-runner"
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "ec2.amazonaws.com" } }] })
+}
+
+resource "aws_iam_role_policy_attachment" "ssm" {
+  role       = aws_iam_role.runner.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # shell access without SSH or ingress
+}
+
+resource "aws_iam_role_policy" "lake" {
+  role = aws_iam_role.runner.id
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
+    { Effect = "Allow", Action = ["s3:ListBucket"], Resource = var.lake_bucket_arn },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${var.lake_bucket_arn}/*" },
+  ] })
+}
+
+resource "aws_iam_instance_profile" "runner" {
+  name = "sl-poc-runner"
+  role = aws_iam_role.runner.name
+}
+
+resource "aws_security_group" "runner" {
+  name   = "sl-poc-runner"
+  vpc_id = var.vpc_id
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  # no ingress, on purpose
+}
+
+resource "aws_launch_template" "runner" {
+  name                                 = "sl-poc-runner"
+  image_id                             = data.aws_ssm_parameter.al2023_arm64.value
+  instance_initiated_shutdown_behavior = "terminate"
+  iam_instance_profile { arn = aws_iam_instance_profile.runner.arn }
+  vpc_security_group_ids = [aws_security_group.runner.id]
+  metadata_options {
+    http_tokens = "required"
+  }
+  block_device_mappings {
+    device_name = "/dev/xvda"
+    ebs {
+      volume_size           = 30          # OS + venv only; data and spill live on instance-store NVMe
+      volume_type           = "gp3"
+      delete_on_termination = true
+    }
+  }
+  tag_specifications {
+    resource_type = "instance"
+    tags          = { Project = "sl-poc" }
+  }
+  # instance_type and user_data are supplied per run by slbench.launch
+}
+
+resource "aws_budgets_budget" "poc" {
+  name         = "sl-poc"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:Project$sl-poc"]
+  }
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 80
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.budget_alert_email]
+  }
+}
+
+output "launch_template_id" { value = aws_launch_template.runner.id }
+output "subnet_ids" { value = var.subnet_ids }
