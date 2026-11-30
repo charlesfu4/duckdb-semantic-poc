@@ -56,7 +56,7 @@ net_paid_by_category_asof         break 1000  -       ...      -         ...    
 4. **There is one ephemeral spot EC2 box per run, sized by tier, and it terminates itself.** There is no server, no NAT, and no long-lived compute. Terraform owns only what outlives a run: bucket, IAM, launch template, budget.
 5. **Correctness is part of the benchmark.** Every saved query has a hand-written oracle (`dbt/oracles/<name>.sql`) that is run and compared at every tier. A saved query without an oracle fails before any timing, and so does an oracle without a saved query. An optional `traps/<name>.sql` holds the naive SQL a person would write. The report shows how wrong it is, which is the argument for having a semantic layer.
 
-### Tiers (`sketch/tiers.toml` is the single source)
+### Tiers (`tiers.yml` is the single source)
 
 | Tier | SF | store_sales rows | Raw Parquet (zstd) | Where it runs | memory_limit | Data : RAM |
 |---|---|---|---|---|---|---|
@@ -209,7 +209,16 @@ The judge also found that A had 6 saved queries but only 3 oracles. The first im
 
 ## Implementation reconciliation
 
-*Empty until Phase D.*
+Implementation unit 1 (local `xs` tier). Deviations from the text above, each found by running it.
+
+1. **The golden SQL in the scaffold was corrupt.** Four of six files (`catalog_by_ship_vs_bill_country`, `customers_and_ytd_by_month`, `net_paid_by_category_asof`, `return_rate_by_state_year`) had lost their first `WITH ..._cte AS (` line, so no compile could match them. Golden is now `explain(...).sql_statement.without_descriptions.sql`, the text `mf --explain` prints, hashed after `strip()`. All six were regenerated with `--update-golden`. The "compiled SQL equals golden at every tier" claim is only checked from this commit on.
+2. **`store_net_paid_ytd` at month grain is not month-end YTD.** MetricFlow's cumulative default (`period_agg: first`) reports the YTD on the first day of the month that has one. For Jan 1998 that is Jan 2 (first sale day), not Jan 1. The oracle encodes this documented behaviour. If the business wants month-end YTD, the metric needs `period_agg: last`, which is a definition change and not made here. Months with no sales in a year that already has sales show `store_customers = NULL`, not 0.
+3. **Refusals carry a positive control.** A refusal only counts when `control` (the same group-by on a metric that may answer it) compiles. Otherwise a misspelt name would pass as a refusal. Outcomes are `refused_as_expected`, `answered_should_refuse`, `control_failed`; the last two fail the run.
+4. **`pyproject.toml` gained `pyyaml` and a hatchling `build-system`.** Without it `uv run slbench` has no entry point. No pin changed; all pins resolved together.
+5. **In-process MetricFlow holds the DuckDB write lock.** dbt-duckdb keeps the instance in `DuckDBConnectionManager._ENV` (a private attribute), so `suite.release_warehouse` closes it before the read-only measuring children start. A dbt-duckdb upgrade can break this; the failure is loud (lock error).
+6. **Cold is "fresh process", not "cold page cache" on the laptop.** The OS cache is not dropped locally (needs root; EC2 only). RSS and spill are sampled every 100 ms by the parent and frozen when the warm runs end, so short queries can under-read both. RSS also takes the child's `ru_maxrss`.
+7. **Failure policy.** `oom` and `timeout` are findings and do not fail the run. `error`, an oracle mismatch, or a refusal outcome other than `refused_as_expected` exit nonzero.
+8. **Unbuilt.** EC2 paths (`launch`, S3 lake and results, `reap`) are still `NotImplementedError`. `trap_rel_error` is written to the JSONL but not printed in the table. `tiers.yml` `expect:` entries for `s` to `break` are guesses.
 
 ## Open questions and risks
 
