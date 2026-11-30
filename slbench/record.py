@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
+
+import duckdb
 
 
 @dataclass(frozen=True)
@@ -120,3 +123,21 @@ def append(result: QueryResult, results_uri: str) -> None:
 def append_refusal(ctx: RunContext, name: str, outcome: str, detail: str, results_uri: str) -> None:
     """outcome is refused_as_expected or answered_should_refuse (the failure)."""
     _write(ctx, {"record": "refusal", "saved_query": name, "status": outcome, "message": detail}, results_uri)
+
+
+_LATEST = """
+with r as (select * from read_json($glob, format='newline_delimited', union_by_name=true)),
+latest as (select tier, max(run_id) as run_id from r group by tier)
+select r.* from r join latest using (tier, run_id)"""
+_ABSENT = ["kind", "message", "oracle_match", "trap_rel_error", "cold_ms", "warm_ms_p50", "warm_ms_p95", "elapsed_ms",
+           "warm_cores", "peak_rss_bytes", "peak_spill_bytes", "readers", "reader_memory_limit", "completed", "errors",
+           "lat_ms_p50", "lat_ms_p95", "qps", "limiter", "rows"]
+
+
+def read_latest(results_dir: Path, tier: str | None = None) -> list[SimpleNamespace]:
+    """Every row of the latest run of each tier (or only `tier`), as attribute bags. Columns a run never wrote
+    (no failures, no concurrency phase) read as None. The one JSONL reader: cli.report and report_html share it."""
+    cur = duckdb.connect().execute(_LATEST + (" where r.tier = $tier" if tier else ""),
+                                   {"glob": str(results_dir / "**/*.jsonl"), **({"tier": tier} if tier else {})})
+    names = [d[0] for d in cur.description]
+    return [SimpleNamespace(**{**dict.fromkeys(_ABSENT), **dict(zip(names, r))}) for r in cur.fetchall()]
