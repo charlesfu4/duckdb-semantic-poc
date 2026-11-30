@@ -12,7 +12,6 @@ import sys
 import time
 from importlib.metadata import version
 from pathlib import Path
-from types import SimpleNamespace
 
 import duckdb
 
@@ -20,7 +19,7 @@ from slbench import aws, launch
 from slbench.lake import ensure_tpcds
 from slbench.measure import measure, measure_readers
 from slbench.publish import NEXT, clear_next, publish
-from slbench.record import Concurrent, Failed, Ok, QueryResult, RunContext, append, append_refusal, classify_limiter
+from slbench.record import Concurrent, Failed, Ok, QueryResult, RunContext, append, append_refusal, classify_limiter, read_latest
 from slbench.suite import SuiteError, check_refusals, load_suite, release_warehouse
 from slbench.tiers import Ec2Runner, load_tiers
 
@@ -161,13 +160,7 @@ def _launch_ec2(tier_name: str) -> int:
     return report(tier=tier_name) or int(box_rc != 0)
 
 
-_LATEST = """
-with r as (select * from read_json($glob, format='newline_delimited', union_by_name=true)),
-latest as (select tier, max(run_id) as run_id from r group by tier)
-select r.* from r join latest using (tier, run_id)"""
-
-
-def report(pull_only: bool = False, tier: str | None = None) -> int:
+def report(pull_only: bool = False, tier: str | None = None, html: str | None = None) -> int:
     """Reads every results.jsonl with DuckDB (s3 glob) and prints, per saved query, one row per tier:
     sf, oracle_match, warm p50, cold, peak RSS, spill, status. Also writes results/report.md locally.
 
@@ -182,12 +175,7 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
     if not list(RESULTS.glob("run_id=*/results.jsonl")):
         print("no results yet: run `make bench TIER=xs`")
         return 1
-    cur = duckdb.connect().execute(_LATEST + (" where r.tier = $tier" if tier else ""),
-                                   {"glob": str(RESULTS / "**/*.jsonl"), **({"tier": tier} if tier else {})})
-    names = [d[0] for d in cur.description]
-    absent = dict.fromkeys(["kind", "oracle_match", "cold_ms", "warm_ms_p50", "peak_rss_bytes", "peak_spill_bytes",
-                            "readers", "reader_memory_limit", "completed", "errors", "lat_ms_p50", "lat_ms_p95", "qps"])
-    rows = [SimpleNamespace(**{**absent, **dict(zip(names, r))}) for r in cur.fetchall()]
+    rows = read_latest(RESULTS, tier)
     tiers = load_tiers(ROOT / "tiers.yml", account_id="")
     order = list(tiers)
     q = sorted((x for x in rows if x.record == "query"),
@@ -219,6 +207,11 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
     out = "\n".join(lines)
     print(out)
     (RESULTS / "report.md").write_text("```\n" + out + "\n```\n")
+    if html:
+        from slbench.report_html import render
+        Path(html).parent.mkdir(parents=True, exist_ok=True)
+        Path(html).write_text(render(rows, tiers))
+        print(f"wrote {html}")
     return int(bad > 0)
 
 
@@ -267,10 +260,12 @@ def main() -> None:
         s.add_argument("--update-golden", action="store_true", help="rewrite golden_sql/ from MetricFlow output")
     r = sub.add_parser("report")
     r.add_argument("--pull-only", action="store_true")
+    r.add_argument("--html", nargs="?", const=str(ROOT / "reports" / "report.html"), metavar="PATH",
+                   help="also write one self-contained HTML report (default reports/report.html)")
     sub.add_parser("reap")
     sub.add_parser("tiers", help="names of enabled tiers, for `make bench-all`")
     a = p.parse_args()
     raise SystemExit({"launch": lambda: launch_cmd(a.tier, a.update_golden),
                       "run": lambda: run(a.tier, a.update_golden),
-                      "report": lambda: report(a.pull_only), "reap": _reap_cmd,
+                      "report": lambda: report(a.pull_only, html=a.html), "reap": _reap_cmd,
                       "tiers": lambda: print(*(n for n, t in load_tiers(ROOT / "tiers.yml", "").items() if t.enabled)) or 0}[a.cmd]())
