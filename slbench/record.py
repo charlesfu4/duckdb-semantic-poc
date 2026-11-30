@@ -2,7 +2,9 @@
 each run writes its own results/run_id=.../results.jsonl, so concurrent tiers never share a file."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Literal
 
 
@@ -31,7 +33,8 @@ class Ok:
     warm_ms_p50: float
     warm_ms_p95: float
     peak_rss_bytes: int
-    peak_spill_bytes: int                     # max size of temp_directory sampled during the query
+    peak_spill_bytes: int                     # max size of temp_directory sampled (100 ms) during timed runs
+    warm_cores: float                         # CPU seconds per wall second across the warm runs (all threads)
     status: Literal["ok"] = "ok"
 
 
@@ -47,6 +50,27 @@ class Failed:
 
 Outcome = Ok | Failed
 
+Limiter = Literal["cpu", "io", "spill", "single_thread", "none"]
+
+
+def classify_limiter(o: Outcome, threads: int) -> Limiter:
+    """What bounded this query, from numbers already measured. Pure; a guess about the bottleneck, not a profile.
+
+    spill: bytes went to temp_directory. single_thread: ~one core busy on a multi-thread box. cpu: most cores
+    busy. io: cold run well above warm with idle cores (page cache / disk). none: too quick to say.
+    """
+    if o.peak_spill_bytes > 0:
+        return "spill"
+    if isinstance(o, Failed):
+        return "none"
+    if o.warm_ms_p50 < 50:
+        return "none"
+    if threads > 1 and o.warm_cores < 1.3:
+        return "single_thread"
+    if o.warm_cores >= 0.6 * threads:
+        return "cpu"
+    return "io" if o.cold_ms > 1.5 * o.warm_ms_p50 else "none"
+
 
 @dataclass(frozen=True)
 class QueryResult:
@@ -55,7 +79,24 @@ class QueryResult:
     sql_sha256: str                           # must equal golden_sql/<saved_query>.sql at every tier
     compile_ms: float                         # MetricFlow planning + rendering, measured separately from DuckDB
     outcome: Outcome
+    limiter: Limiter
+
+
+def _write(ctx: RunContext, row: dict, results_uri: str) -> None:
+    if results_uri.startswith("s3://"):
+        raise NotImplementedError("S3 results: upload the run's jsonl at the end of the run")
+    f = Path(results_uri) / f"run_id={ctx.run_id}" / "results.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(json.dumps({**asdict(ctx), **row}) + "\n")
 
 
 def append(result: QueryResult, results_uri: str) -> None:
-    raise NotImplementedError
+    row = {"record": "query", "saved_query": result.saved_query, "sql_sha256": result.sql_sha256,
+           "compile_ms": result.compile_ms, "limiter": result.limiter, **asdict(result.outcome)}
+    _write(result.ctx, row, results_uri)
+
+
+def append_refusal(ctx: RunContext, name: str, outcome: str, detail: str, results_uri: str) -> None:
+    """outcome is refused_as_expected or answered_should_refuse (the failure)."""
+    _write(ctx, {"record": "refusal", "saved_query": name, "status": outcome, "message": detail}, results_uri)

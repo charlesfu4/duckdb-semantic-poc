@@ -5,7 +5,7 @@ infra:            ## one-time: bucket, IAM, launch template, budget alarm
 	cd infra/live/sl-poc && terragrunt run --all apply
 
 bench:            ## ensure data for TIER, build marts, run suite, write results
-	uv run slbench launch --tier $(TIER)      # TIER with runner=local runs in-process; ec2 tiers launch a self-terminating spot box
+	uv run slbench launch --tier $(TIER) $(BENCH_ARGS)    # TIER with runner=local runs in-process; ec2 tiers launch a self-terminating spot box
 
 bench-all:
 	for t in xs s m l xl; do $(MAKE) bench TIER=$$t || exit 1; done
