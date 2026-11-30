@@ -11,7 +11,7 @@ from slbench.measure import measure, rows_match
 from slbench.record import Failed, Ok, classify_limiter
 from slbench.suite import SuiteQuery
 
-N, S = ("n", "NUMBER"), ("k", "VARCHAR")
+N, S = ("store_net_paid", "DECIMAL(38,2)"), ("store__state", "VARCHAR")
 
 
 def test_rows_match_is_null_safe_and_tolerant():

@@ -21,8 +21,9 @@ REL_TOL = 1e-9
 SAMPLE_S = 0.1
 
 
-def _is_metric(type_code: str) -> bool:
-    return type_code == "NUMBER"
+def _is_metric(name: str) -> bool:
+    """MetricFlow names every group-by column `entity__dim` or `metric_time__grain`; metric names never hold `__`."""
+    return "__" not in name
 
 
 def _num_eq(a, b) -> bool:
@@ -42,8 +43,8 @@ def rows_match(a: tuple[list[tuple[str, str]], list[tuple]], b: tuple[list[tuple
         return False
     def keyed(cols, rows):
         idx = {n: i for i, (n, _) in enumerate(cols)}
-        keys = sorted(n for n, t in cols if not _is_metric(t))
-        metrics = sorted(n for n, t in cols if _is_metric(t))
+        keys = sorted(n for n, _ in cols if not _is_metric(n))
+        metrics = sorted(n for n, _ in cols if _is_metric(n))
         d = {tuple(r[idx[k]] for k in keys): tuple(r[idx[m]] for m in metrics) for r in rows}
         return keys, metrics, d
     ka, ma, da = keyed(ca, ra)
@@ -56,9 +57,9 @@ def rows_match(a: tuple[list[tuple[str, str]], list[tuple]], b: tuple[list[tuple
 def result_digest(cols: list[tuple[str, str]], rows: list[tuple]) -> str:
     """Order-insensitive hash; numerics rounded to 6 significant digits."""
     order = sorted(range(len(cols)), key=lambda i: cols[i][0])
-    def canon(v, t):
-        return "null" if v is None else f"{float(v):.6g}" if _is_metric(t) else str(v)
-    lines = sorted("|".join(canon(r[i], cols[i][1]) for i in order) for r in rows)
+    def canon(v, n):
+        return "null" if v is None else f"{float(v):.6g}" if _is_metric(n) else str(v)
+    lines = sorted("|".join(canon(r[i], cols[i][0]) for i in order) for r in rows)
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
@@ -69,8 +70,8 @@ def _fetch(con, sql: str):
 
 def _trap_rel_error(oracle, trap) -> float | None:
     """|sum(trap) - sum(oracle)| / |sum(oracle)| over the first numeric column both share."""
-    on = {n for n, t in oracle[0] if _is_metric(t)}
-    col = next((n for n, t in trap[0] if _is_metric(t) and n in on), None)
+    on = {n for n, _ in oracle[0] if _is_metric(n)}
+    col = next((n for n, _ in trap[0] if _is_metric(n) and n in on), None)
     if col is None:
         return None
     def total(side):

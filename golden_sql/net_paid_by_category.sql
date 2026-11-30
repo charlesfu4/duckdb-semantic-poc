@@ -1,7 +1,7 @@
 WITH sma_10006_cte AS (
   SELECT
     DATE_TRUNC('day', sold_at) AS metric_time__day
-    , item_id AS item
+    , item_sk AS item
     , net_paid AS __store_net_paid
     , net_profit AS __store_net_profit
     , ticket_number AS __store_baskets
@@ -10,11 +10,9 @@ WITH sma_10006_cte AS (
 
 , rss_10004_cte AS (
   SELECT
-    valid_from AS valid_from__day
-    , valid_to AS valid_to__day
-    , category
-    , item_id AS item
-  FROM "warehouse"."main"."dim_item_history" item_history_src_10000
+    category
+    , item_sk AS item
+  FROM "warehouse"."main"."dim_item" item_src_10000
 )
 
 SELECT
@@ -33,19 +31,7 @@ FROM (
   LEFT OUTER JOIN
     rss_10004_cte
   ON
-    (
-      sma_10006_cte.item = rss_10004_cte.item
-    ) AND (
-      (
-        sma_10006_cte.metric_time__day >= rss_10004_cte.valid_from__day
-      ) AND (
-        (
-          sma_10006_cte.metric_time__day < rss_10004_cte.valid_to__day
-        ) OR (
-          rss_10004_cte.valid_to__day IS NULL
-        )
-      )
-    )
+    sma_10006_cte.item = rss_10004_cte.item
   LEFT OUTER JOIN
     "warehouse"."main"."time_spine" subq_4
   ON
@@ -64,19 +50,7 @@ FULL OUTER JOIN (
   LEFT OUTER JOIN
     rss_10004_cte
   ON
-    (
-      sma_10006_cte.item = rss_10004_cte.item
-    ) AND (
-      (
-        sma_10006_cte.metric_time__day >= rss_10004_cte.valid_from__day
-      ) AND (
-        (
-          sma_10006_cte.metric_time__day < rss_10004_cte.valid_to__day
-        ) OR (
-          rss_10004_cte.valid_to__day IS NULL
-        )
-      )
-    )
+    sma_10006_cte.item = rss_10004_cte.item
   LEFT OUTER JOIN
     "warehouse"."main"."time_spine" subq_13
   ON

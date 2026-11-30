@@ -220,6 +220,16 @@ Implementation unit 1 (local `xs` tier). Deviations from the text above, each fo
 7. **Failure policy.** `oom` and `timeout` are findings and do not fail the run. `error`, an oracle mismatch, or a refusal outcome other than `refused_as_expected` exit nonzero.
 8. **Unbuilt.** EC2 paths (`launch`, S3 lake and results, `reap`) are still `NotImplementedError`. `trap_rel_error` is written to the JSONL but not printed in the table. `tiers.yml` `expect:` entries for `s` to `break` are guesses.
 
+Owner decisions, 2026-11-30 (the user answered the open questions):
+
+9. **Synthetic data is enough for this stage.** The NYC TLC real-data probe is out of scope.
+10. **SCD2 counts the category the sale row recorded,** not the category as of the sale date. The `item` entity is the version surrogate `item_sk` on every fact. `dim_item_history` (natural key + `validity_params`) is deleted and replaced by `dim_item`. Saved query `net_paid_by_category_asof` is renamed `net_paid_by_category`, with a new oracle and golden file. The hardship is still shown: `traps/net_paid_by_category.sql` joins on the natural key `i_item_id` and inflates net paid by +99.9% at SF0.1, because there are about 2 versions per key.
+11. **The workload is many readers and one writer.** This fits DuckDB: one `dbt build` writes, and any number of `read_only` connections read. The "concurrency out of scope" line under *Where DuckDB is expected to break* no longer holds; the next unit measures it (see *Open questions*).
+
+Bug found while applying 10:
+
+12. **`_is_metric` never matched.** It tested the type string against `"NUMBER"`, but DuckDB 2.x reports `DECIMAL(38,2)`, `BIGINT`, and so on. Every column was treated as a key. The effects: `trap_rel_error` was always null; oracle comparison was exact, with no tolerance (stricter than intended, so earlier `match` results stand); and `result_digest` did not round. Columns are now classified by name: MetricFlow names every group-by column with `__` and metric names never contain it. The unit test had used the same fake `"NUMBER"` type, which is why it passed; it now uses real DuckDB type strings. After the fix, the traps measure +4,788x (chasm) and +99.9% (natural-key SCD2).
+
 ## Open questions and risks
 
 - Is synthetic TPC-DS acceptable as evidence for your stakeholders, or do they need one real dataset? If so, add NYC TLC HVFHV as a fixed-size *probe* on tier l, not as a tier.

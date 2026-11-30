@@ -24,8 +24,8 @@ models:
     columns:
       - name: sale_line_id
         entity: {type: primary, name: store_sale_line}
-      - name: item_id
-        entity: {type: foreign, name: item}          # natural key -> SCD2 as-of join to item_history
+      - name: item_sk
+        entity: {type: foreign, name: item}          # item version recorded on the sale (SCD2 as recorded)
       - name: customer_sk
         entity: {type: foreign, name: customer}
       - name: store_sk
@@ -57,7 +57,7 @@ models:
     columns:
       - name: return_line_id
         entity: {type: primary, name: store_return_line}
-      - name: item_id
+      - name: item_sk
         entity: {type: foreign, name: item}
       - name: store_sk
         entity: {type: foreign, name: store}
@@ -86,7 +86,7 @@ models:
     columns:
       - name: inventory_snapshot_id
         entity: {type: primary, name: inventory_snapshot}
-      - name: item_id
+      - name: item_sk
         entity: {type: foreign, name: item}
       - name: warehouse_sk
         entity: {type: foreign, name: warehouse}
@@ -129,22 +129,11 @@ models:
         expr: net_paid
         agg_time_dimension: shipped_at
 
-  - name: dim_item_history                           # HARDSHIP SCD2. Dimension-only: SCD2 semantic models
-    semantic_model: {enabled: true, name: item_history}   # cannot hold simple metrics (dbt docs).
-    primary_entity: item
+  - name: dim_item                                   # HARDSHIP SCD2, resolved "as recorded": the entity is the
+    semantic_model: {enabled: true, name: item}       # version surrogate, never the natural key (which fans out).
     columns:
-      - name: item_id
-        entity: {type: natural, name: item}
-      - name: valid_from
-        granularity: day
-        dimension:
-          type: time
-          validity_params: {is_start: true}
-      - name: valid_to
-        granularity: day
-        dimension:
-          type: time
-          validity_params: {is_end: true}
+      - name: item_sk
+        entity: {type: primary, name: item}
       - name: category
         dimension: {type: categorical}
       - name: brand

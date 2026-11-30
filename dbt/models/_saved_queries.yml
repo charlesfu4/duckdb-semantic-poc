@@ -17,8 +17,8 @@ saved_queries:
         - "TimeDimension('metric_time', 'fiscal_period')"
         - "Dimension('warehouse__state')"
 
-  - name: net_paid_by_category_asof
-    description: SCD2 as-of join from a fact on the natural key.
+  - name: net_paid_by_category
+    description: "SCD2 as recorded: category of the item version stored on the sale row."
     query_params:
       metrics: [store_net_paid, store_margin, store_baskets]
       group_by:
