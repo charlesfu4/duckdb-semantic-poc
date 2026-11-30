@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import duckdb
 
+from slbench import aws, launch
 from slbench.lake import ensure_tpcds
 from slbench.measure import measure, measure_readers
 from slbench.publish import NEXT, clear_next, publish
@@ -28,12 +29,14 @@ RESULTS = ROOT / "results"
 
 
 def _git_sha() -> str:
+    if sha := os.environ.get("SL_GIT_SHA"):        # set by user-data: the code tarball has no .git
+        return sha
     r = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=ROOT, capture_output=True, text=True)
     return r.stdout.strip() or "nogit"
 
 
 def _dbt_build(tier, warehouse_dir: Path) -> float:
-    lake_root = str(Path(tier.lake_prefix).parent)
+    lake_root = tier.lake_prefix.rsplit("/", 1)[0]   # not Path: it would turn s3:// into s3:/
     cmd = [str(Path(sys.executable).parent / "dbt"), "build", "--vars",
            json.dumps({"lake_root": lake_root, "sf": f"{tier.sf:g}"})]
     clear_next(warehouse_dir)
@@ -48,6 +51,10 @@ def _dbt_build(tier, warehouse_dir: Path) -> float:
     return elapsed
 
 
+def _new_run_id(tier_name: str, sha: str) -> str:
+    return f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-{tier_name}-{sha}"
+
+
 def run(tier_name: str, update_golden: bool = False) -> int:
     """On the box that has the data disk. Exit code != 0 if any oracle mismatches, a refusal is answered,
     or a query fails with a plain error (oom and timeout are findings, not harness failures).
@@ -60,11 +67,12 @@ def run(tier_name: str, update_golden: bool = False) -> int:
         for q in suite: append(QueryResult(ctx, q.name, q.sql_sha256, q.compile_ms,
                                            measure(q, warehouse, memory_limit, ...)), results_uri)
     """
-    tier = load_tiers(ROOT / "tiers.yml", account_id="")[tier_name]
-    if isinstance(tier.runner, Ec2Runner):
-        raise NotImplementedError("ec2 tiers run on the box: set SL_WAREHOUSE_DIR=/mnt/nvme and read the S3 lake")
-    warehouse_dir = ROOT / ".warehouse"
-    warehouse_dir.mkdir(exist_ok=True)
+    tier = load_tiers(ROOT / "tiers.yml", account_id=os.environ.get("SL_ACCOUNT_ID", ""))[tier_name]
+    on_box = isinstance(tier.runner, Ec2Runner)
+    if on_box and os.environ.get(aws.ON_EC2_VAR) != "1":
+        raise SystemExit(f"tier {tier_name} runs on AWS: use `slbench launch --tier {tier_name}`")
+    warehouse_dir = Path(os.environ.get("SL_WAREHOUSE_DIR") or ROOT / ".warehouse")   # /mnt/nvme/warehouse on the box
+    warehouse_dir.mkdir(parents=True, exist_ok=True)
     threads = tier.threads or os.cpu_count() or 1
     # In-process MetricFlow opens a scratch file also named warehouse.duckdb (same catalog, same SQL), so it never
     # takes a lock on the published file that readers use. The dbt build gets the real dir via _dbt_build.
@@ -83,8 +91,8 @@ def run(tier_name: str, update_golden: bool = False) -> int:
     finally:
         release_warehouse(ROOT / "dbt")
     sha = _git_sha()
-    run_id = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-{tier_name}-{sha}"
-    ctx = RunContext(run_id, tier_name, tier.sf, "local", tier.memory_limits[0], threads, duckdb.__version__,
+    run_id = os.environ.get("SL_RUN_ID") or _new_run_id(tier_name, sha)
+    ctx = RunContext(run_id, tier_name, tier.sf, tier.runner.instance_type if on_box else "local", tier.memory_limits[0], threads, duckdb.__version__,
                      version("metricflow"), sha, dbt_build_s, warehouse.stat().st_size)
     bad = 0
     for r in refusals:
@@ -121,8 +129,36 @@ def launch_cmd(tier_name: str, update_golden: bool = False) -> int:
     S3 for results/run_id=.../_DONE and print the tier's rows from report()."""
     tier = load_tiers(ROOT / "tiers.yml", account_id="")[tier_name]
     if isinstance(tier.runner, Ec2Runner):
-        raise NotImplementedError("ec2 launch: git archive -> S3, launch(), poll _DONE, report(tier=...)")
+        return _launch_ec2(tier_name)
     return run(tier_name, update_golden)
+
+
+def _launch_ec2(tier_name: str) -> int:
+    sess = aws.session()                           # fails fast when SL_AWS_PROFILE is unset
+    acct = aws.account_id(sess)
+    bucket = aws.bucket_name(acct)
+    tier = load_tiers(ROOT / "tiers.yml", account_id=acct)[tier_name]
+    sha = _git_sha()
+    run_id = _new_run_id(tier_name, sha)
+    s3 = sess.client("s3")
+    if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True,
+                      text=True).stdout.strip():
+        print("warning: uncommitted changes are NOT shipped; the box runs `git archive HEAD`", file=sys.stderr)
+    code_uri = aws.upload_code(s3, bucket, f"code/{run_id}.tar.gz", ROOT)
+    box = launch.launch(sess, tier, tier.runner, run_id=run_id, git_sha=sha, bucket=bucket, account_id=acct,
+                        code_uri=code_uri)
+    print(f"run_id={run_id} instance={box.instance_id} ({box.market}, {tier.runner.instance_type}); "
+          f"waiting for _DONE, the dead-man switch stops it after {launch.DEADMAN_MINUTES} min")
+    done = launch.wait_done(lambda: aws.read_text(s3, bucket, f"results/run_id={run_id}/_DONE"),
+                            lambda: launch.instance_state(sess, box.instance_id),
+                            timeout_s=(launch.DEADMAN_MINUTES + 10) * 60)
+    aws.pull_results(s3, bucket, RESULTS)
+    if done is None:
+        print(f"no _DONE for {run_id}: the instance ended or the wait timed out. Log: "
+              f"s3://{bucket}/results/run_id={run_id}/run.log; `make reap` to be sure nothing is left", file=sys.stderr)
+        return 3
+    box_rc = int(done.strip().removeprefix("rc="))
+    return report(tier=tier_name) or int(box_rc != 0)
 
 
 _LATEST = """
@@ -139,7 +175,9 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
     tiers.yml that the run falsified. Nonzero if a refusal was answered or an oracle mismatched.
     """
     if pull_only:
-        print("results are local; nothing to pull")
+        sess = aws.session()
+        n = aws.pull_results(sess.client("s3"), aws.bucket_name(aws.account_id(sess)), RESULTS)
+        print(f"pulled {n} files into {RESULTS}")
         return 0
     if not list(RESULTS.glob("run_id=*/results.jsonl")):
         print("no results yet: run `make bench TIER=xs`")
@@ -214,6 +252,10 @@ def _concurrency_lines(rows: list, tier_order: list) -> list[str]:
                          f"{sum(x.qps for x in ok):>7.2f} {mb(ok[0].peak_rss_bytes):>7} {sum(x.errors for x in ok):>6}  "
                          f"(median p50, worst p95, total qps)")
     return lines
+def _reap_cmd() -> int:
+    ids = launch.reap(aws.session())
+    print(f"terminated {len(ids)}: {' '.join(ids)}" if ids else "no sl-poc instances running")
+    return 0
 
 
 def main() -> None:
@@ -226,7 +268,9 @@ def main() -> None:
     r = sub.add_parser("report")
     r.add_argument("--pull-only", action="store_true")
     sub.add_parser("reap")
+    sub.add_parser("tiers", help="names of enabled tiers, for `make bench-all`")
     a = p.parse_args()
     raise SystemExit({"launch": lambda: launch_cmd(a.tier, a.update_golden),
                       "run": lambda: run(a.tier, a.update_golden),
-                      "report": lambda: report(a.pull_only), "reap": lambda: 0}[a.cmd]())
+                      "report": lambda: report(a.pull_only), "reap": _reap_cmd,
+                      "tiers": lambda: print(*(n for n, t in load_tiers(ROOT / "tiers.yml", "").items() if t.enabled)) or 0}[a.cmd]())
