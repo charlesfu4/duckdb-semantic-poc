@@ -3,6 +3,14 @@
 variable "vpc_id" { type = string }
 variable "subnet_ids" { type = list(string) }
 variable "lake_bucket_arn" { type = string }
+variable "instance_types" {
+  type        = list(string)
+  description = "Distinct instance_type values from tiers.yml. Must all be r7gd: local NVMe is the spill disk."
+  validation {
+    condition     = alltrue([for t in var.instance_types : startswith(t, "r7gd.")])
+    error_message = "tiers.yml instance types must be r7gd.*."
+  }
+}
 variable "monthly_budget_usd" { type = number }
 variable "budget_alert_email" { type = string }
 
@@ -90,3 +98,4 @@ resource "aws_budgets_budget" "poc" {
 
 output "launch_template_id" { value = aws_launch_template.runner.id }
 output "subnet_ids" { value = var.subnet_ids }
+output "instance_types" { value = var.instance_types }

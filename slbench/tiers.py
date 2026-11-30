@@ -1,13 +1,23 @@
 """Tier config: the only thing that changes between scales. Parsed once at the boundary."""
 from __future__ import annotations
 
-import tomllib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NewType
 
-TierName = NewType("TierName", str)          # "xs" | "s" | "m" | "l" | "xl" | "break", keys of tiers.toml
+import yaml
+
+TierName = NewType("TierName", str)          # "xs" | "s" | "m" | "l" | "xl" | "break", keys of tiers.yml
 ByteSize = NewType("ByteSize", str)          # DuckDB size literal, e.g. "100GB"; validated by parse_byte_size
+
+R7GD_RAM_GIB = {"large": 16, "xlarge": 32, "2xlarge": 64, "4xlarge": 128, "8xlarge": 256, "12xlarge": 384,
+                "16xlarge": 512}
+LOCAL_LAKE_ROOT = ".lake/tpcds/v2"           # runner=local; relative to the directory holding tiers.yml
+_TIER_KEYS = {"sf", "runner", "instance_type", "memory_limit", "memory_limit_sweep", "threads", "expect",
+              "query_timeout_s", "warm_repeats"}
+_DEFAULT_KEYS = {"lake_root", "query_timeout_s", "warm_repeats"}
+_UNITS = {"KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "KIB": 2**10, "MIB": 2**20, "GIB": 2**30}
 
 
 @dataclass(frozen=True)
@@ -25,6 +35,14 @@ Runner = LocalRunner | Ec2Runner
 
 
 @dataclass(frozen=True)
+class Expect:
+    """A prediction (a guess) about one saved query at this tier. memory_limit=None means every cap."""
+    query: str
+    outcome: Literal["ok", "oom", "timeout", "error"]
+    memory_limit: ByteSize | None = None
+
+
+@dataclass(frozen=True)
 class Tier:
     name: TierName
     sf: float                                 # TPC-DS scale factor; the one knob that moves data volume
@@ -34,16 +52,57 @@ class Tier:
     lake_prefix: str                          # f"{lake_root}/sf={sf}", derived, never configured directly
     query_timeout_s: int
     warm_repeats: int
+    expect: tuple[Expect, ...] = ()
+
+
+def parse_byte_size(s: str) -> int:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([A-Za-z]+)", s.strip())
+    if not m or m[2].upper() not in _UNITS:
+        raise ValueError(f"bad byte size {s!r}")
+    return int(float(m[1]) * _UNITS[m[2].upper()])
 
 
 def load_tiers(path: Path, account_id: str) -> dict[TierName, Tier]:
-    """Parse tiers.toml into Tier values. All validation lives here; nothing downstream re-checks.
+    """Parse tiers.yml into Tier values. All validation lives here; nothing downstream re-checks.
 
     Rejects: unknown keys, ec2 runner without instance_type, non-r7gd instance types, memory_limit and
     memory_limit_sweep both set, sweep values larger than the instance's RAM.
     """
-    raw = tomllib.loads(path.read_text())
-    # TODO: merge [defaults] under each [tiers.*]; build Runner from runner/instance_type;
-    #       memory_limits = tuple(sweep) if sweep else (memory_limit,);
-    #       lake_prefix = defaults.lake_root.format(account_id=account_id) + f"/sf={sf:g}"
-    raise NotImplementedError
+    raw = yaml.safe_load(path.read_text())
+    defaults = raw.get("defaults", {})
+    if extra := set(defaults) - _DEFAULT_KEYS:
+        raise ValueError(f"unknown defaults keys {sorted(extra)}")
+    tiers: dict[TierName, Tier] = {}
+    for name, t in raw["tiers"].items():
+        if extra := set(t) - _TIER_KEYS:
+            raise ValueError(f"tier {name}: unknown keys {sorted(extra)}")
+        t = {**{k: v for k, v in defaults.items() if k != "lake_root"}, **t}
+        sf = float(t["sf"])
+        if t["runner"] == "local":
+            runner: Runner = LocalRunner()
+            lake_root = str((path.parent / LOCAL_LAKE_ROOT).resolve())
+        elif t["runner"] == "ec2":
+            itype = t.get("instance_type")
+            if not itype or not itype.startswith("r7gd."):
+                raise ValueError(f"tier {name}: ec2 runner needs an r7gd.* instance_type, got {itype!r}")
+            runner = Ec2Runner(itype)
+            lake_root = defaults["lake_root"].format(account_id=account_id)
+        else:
+            raise ValueError(f"tier {name}: runner must be local or ec2")
+        if ("memory_limit" in t) == ("memory_limit_sweep" in t):
+            raise ValueError(f"tier {name}: set exactly one of memory_limit, memory_limit_sweep")
+        limits = tuple(ByteSize(str(m)) for m in (t.get("memory_limit_sweep") or [t["memory_limit"]]))
+        for m in limits:
+            parse_byte_size(m)
+            if isinstance(runner, Ec2Runner):
+                ram = R7GD_RAM_GIB[runner.instance_type.split(".")[1]] * 2**30
+                if parse_byte_size(m) > ram:
+                    raise ValueError(f"tier {name}: memory limit {m} exceeds {runner.instance_type} RAM")
+        expect = tuple(Expect(e["query"], e["outcome"], e.get("memory_limit")) for e in t.get("expect", []))
+        for e in expect:
+            if e.outcome not in ("ok", "oom", "timeout", "error") or (e.memory_limit and e.memory_limit not in limits):
+                raise ValueError(f"tier {name}: bad expect {e}")
+        tiers[TierName(name)] = Tier(TierName(name), sf, runner, limits, t.get("threads"),
+                                     f"{lake_root}/sf={sf:g}", int(t["query_timeout_s"]), int(t["warm_repeats"]),
+                                     expect)
+    return tiers

@@ -11,7 +11,15 @@ dependencies = [
   "dbt-metricflow==0.16.0",   # pulls metricflow==0.214.0 (Apache-2.0 since 0.209.0)
   "boto3",
   "psutil",
+  "pyyaml",
 ]
 
 [project.scripts]
 slbench = "slbench.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["slbench"]
