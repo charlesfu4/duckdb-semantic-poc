@@ -5,7 +5,9 @@ sl_poc:
       type: duckdb
       # Same file name on every tier, so MetricFlow renders byte-identical SQL ("warehouse"."main"."fct_*")
       # at every scale. slbench asserts that against golden_sql/.
-      path: "{{ env_var('SL_WAREHOUSE_DIR', '../.warehouse') }}/warehouse.duckdb"
+      # SL_WAREHOUSE_FILE is set only by slbench for the build (warehouse.next.duckdb), which it then renames over
+      # warehouse.duckdb; every reader and MetricFlow use the default name, so the catalog stays "warehouse".
+      path: "{{ env_var('SL_WAREHOUSE_DIR', '../.warehouse') }}/{{ env_var('SL_WAREHOUSE_FILE', 'warehouse.duckdb') }}"
       threads: "{{ env_var('SL_THREADS', '4') | int }}"
       extensions: [httpfs, tpcds]
       settings:
