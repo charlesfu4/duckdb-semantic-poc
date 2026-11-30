@@ -8,8 +8,8 @@ terraform {
 
 dependency "network" {
   config_path = "../network"
-  # Only so `terragrunt run --all validate` works before anything is applied.
-  mock_outputs_allowed_terraform_commands = ["validate"]
+  # Mocks only for validate and plan before the dependencies exist; apply always reads real outputs.
+  mock_outputs_allowed_terraform_commands = ["validate", "plan"]
   mock_outputs = {
     vpc_id                 = "vpc-00000000"
     public_subnets         = ["subnet-00000000"]
@@ -19,7 +19,7 @@ dependency "network" {
 
 dependency "lake" {
   config_path                             = "../lake"
-  mock_outputs_allowed_terraform_commands = ["validate"]
+  mock_outputs_allowed_terraform_commands = ["validate", "plan"]
   mock_outputs = {
     bucket_arn = "arn:aws:s3:::mock"
   }
