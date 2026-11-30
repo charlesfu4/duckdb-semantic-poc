@@ -107,7 +107,7 @@ Estimated cost: well under $5 for s, m and l together, all on spot instances. Id
 | `dbt/` | models, semantic layer (`models/marts/_semantic.yml`), saved queries, oracles, traps, refusals |
 | `golden_sql/` | the SQL MetricFlow must generate, identical at every tier |
 | `slbench/` | the harness: data generation, launching, measuring, reporting |
-| `infra/` | Terragrunt units (network, lake, runner) |
+| `infra/` | Terragrunt units (network, lake, runner); see [infra/README.md](infra/README.md) for diagrams |
 | `results/` | raw JSONL results per run (git-ignored) |
 
 ## Not in scope
