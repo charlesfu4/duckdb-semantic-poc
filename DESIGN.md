@@ -250,6 +250,8 @@ Implementation unit 2b (EC2 path, code only; nothing here has touched AWS). Devi
 Merge of 2a and 2b (orchestrator):
 
 24. **The AWS tiers measure concurrency too.** `m` has `readers: [1, 4, 8]` and `l` has `[1, 4]`, so the many-readers-one-writer workload (decision 11) is measured on EC2 and not only on the laptop. The reader phase runs at every memory cap in a sweep, so `m` runs 4 caps x 3 reader counts. If that makes runs too long, limit the reader phase to the first cap.
+25. **Live apply (first AWS contact).** The runner unit failed `terragrunt plan` with `Unknown variable "dependency"` because its mock outputs were allowed only for `validate`, and the dependencies had no state yet. Mocks are now allowed for `plan` too; `apply` still reads real outputs. Apply order was network, lake, runner (13 + 3 + 8 resources), with no AccessDenied for the scoped role, so the tag-scoped policy of item 22 worked for create. The state bucket settings were untouched (`disable_bucket_update`). `make destroy` is still untested live.
+26. **Tier s ran live on the first attempt, with no fixes to user-data.** Spot r7gd.large in eu-north-1, 12 min wall. The NVMe mount, `uv` install on AL2023, dbt reading `s3://` Parquet via the instance role, and results sync to S3 all worked. All 6 oracles matched, and both refusals were `refused_as_expected`. `customers_and_ytd_by_month` takes ~43.7 s at SF1 against 0.06 to 0.47 s for the other five, so it is the first query to watch at tiers m and l. Still unproven: tiers m and l, the memory sweep and reader phases on EC2, the dead-man switch, and `make destroy`.
 
 ## Open questions and risks
 
