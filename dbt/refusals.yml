@@ -1,0 +1,17 @@
+# Questions MetricFlow must reject: no entity path exists, or the join would fan out (foreign-to-foreign).
+# `slbench` asks MetricFlow each one through the same compile path as the suite and records
+# refused_as_expected, or answered_should_refuse (a failure: the fan-out protection is not holding).
+# `control` is the same group-by asked of a metric that may answer it. A refusal only counts when its control
+# compiles, so a typo in the group-by name cannot pass as a refusal (recorded as control_failed otherwise).
+refusals:
+  - name: units_on_hand_by_store_state
+    metrics: [units_on_hand]
+    group_by: [store__state]
+    control: {metrics: [store_net_paid], group_by: [store__state]}
+    reason: inventory has no store entity, so there is no join path from warehouse stock to a store
+
+  - name: store_net_paid_by_return_date
+    metrics: [store_net_paid]
+    group_by: [store_return_line__returned_at]
+    control: {metrics: [store_return_amt], group_by: [store_return_line__returned_at]}
+    reason: sales and returns share item, store and customer only as foreign keys; joining them is foreign-to-foreign and fans out

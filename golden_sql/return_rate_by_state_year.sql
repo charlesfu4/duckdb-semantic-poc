@@ -1,3 +1,4 @@
+WITH rss_10005_cte AS (
   SELECT
     state
     , store_sk AS store

@@ -1,3 +1,4 @@
+WITH rss_10002_cte AS (
   SELECT
     birth_country
     , bill_customer_sk AS bill_customer

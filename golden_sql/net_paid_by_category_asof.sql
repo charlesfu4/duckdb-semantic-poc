@@ -1,3 +1,4 @@
+WITH sma_10006_cte AS (
   SELECT
     DATE_TRUNC('day', sold_at) AS metric_time__day
     , item_id AS item

@@ -6,7 +6,7 @@ flags:
   send_anonymous_usage_stats: false
 
 vars:
-  # Set by `slbench` from tiers.toml. Defaults make `dbt parse` work with no tier.
+  # Set by `slbench` from tiers.yml. Defaults make `dbt parse` work with no tier.
   lake_root: "../.lake/tpcds/v2"
   sf: "0.1"
 
