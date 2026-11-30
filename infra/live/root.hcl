@@ -23,6 +23,8 @@ remote_state {
     profile        = local.profile
     encrypt        = true
     dynamodb_table = local.lock_table
+    # The state bucket is shared with ~/IaC; never let this project change its settings (the scoped role can't).
+    disable_bucket_update = true
   }
 }
 

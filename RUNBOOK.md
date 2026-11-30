@@ -95,7 +95,7 @@ The policy can create EC2 resources, but it can only delete, modify, stop or ter
     {
       "Sid": "Budget",
       "Effect": "Allow",
-      "Action": ["budgets:ViewBudget", "budgets:ModifyBudget"],
+      "Action": ["budgets:ViewBudget", "budgets:ModifyBudget", "budgets:TagResource", "budgets:UntagResource", "budgets:ListTagsForResource"],
       "Resource": "arn:aws:budgets::ACCOUNT_ID:budget/sl-poc"
     }
   ]
