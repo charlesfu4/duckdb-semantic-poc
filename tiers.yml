@@ -18,6 +18,7 @@ tiers:
     runner: local
     memory_limit: 4GB
     threads: 4
+    readers: [1, 4, 8]              # concurrent read_only processes; memory_limit is split across them
     expect:
       - {query: customers_and_ytd_by_month, outcome: ok}
 

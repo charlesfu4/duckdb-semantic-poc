@@ -48,7 +48,23 @@ class Failed:
     status: Literal["failed"] = "failed"
 
 
-Outcome = Ok | Failed
+@dataclass(frozen=True)
+class Concurrent:
+    """One saved query under N concurrent read_only readers. Latencies are per execution across all readers."""
+    reader_memory_limit: str                  # tier memory_limit / readers, applied to each reader
+    rows: int
+    oracle_match: bool | None                 # checked once per N, by reader 0, before timing; None = check itself failed
+    completed: int                            # executions that returned, across all readers
+    errors: int                               # executions that raised (OOM, ...) or were lost with a dead reader
+    lat_ms_p50: float
+    lat_ms_p95: float
+    qps: float                                # completed / wall seconds of the timed phase, all readers together
+    peak_rss_bytes: int                       # peak of the SUMMED reader RSS over the whole run (same on every query row)
+    peak_spill_bytes: int
+    status: Literal["ok"] = "ok"
+
+
+Outcome = Ok | Failed | Concurrent
 
 Limiter = Literal["cpu", "io", "spill", "single_thread", "none"]
 
@@ -61,7 +77,7 @@ def classify_limiter(o: Outcome, threads: int) -> Limiter:
     """
     if o.peak_spill_bytes > 0:
         return "spill"
-    if isinstance(o, Failed):
+    if isinstance(o, (Failed, Concurrent)):
         return "none"
     if o.warm_ms_p50 < 50:
         return "none"
@@ -80,6 +96,8 @@ class QueryResult:
     compile_ms: float                         # MetricFlow planning + rendering, measured separately from DuckDB
     outcome: Outcome
     limiter: Limiter
+    readers: int = 1                          # reader processes running at once; 1 for the cold/warm record
+    concurrent: bool = False                  # True for the N-reader load phase (record kind "concurrency")
 
 
 def _write(ctx: RunContext, row: dict, results_uri: str) -> None:
@@ -92,8 +110,10 @@ def _write(ctx: RunContext, row: dict, results_uri: str) -> None:
 
 
 def append(result: QueryResult, results_uri: str) -> None:
-    row = {"record": "query", "saved_query": result.saved_query, "sql_sha256": result.sql_sha256,
-           "compile_ms": result.compile_ms, "limiter": result.limiter, **asdict(result.outcome)}
+    kind = "concurrency" if result.concurrent else "query"
+    row = {"record": kind, "saved_query": result.saved_query, "sql_sha256": result.sql_sha256,
+           "compile_ms": result.compile_ms, "limiter": result.limiter, **asdict(result.outcome),
+           "readers": result.readers}
     _write(result.ctx, row, results_uri)
 
 

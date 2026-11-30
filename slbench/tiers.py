@@ -15,7 +15,7 @@ R7GD_RAM_GIB = {"large": 16, "xlarge": 32, "2xlarge": 64, "4xlarge": 128, "8xlar
                 "16xlarge": 512}
 LOCAL_LAKE_ROOT = ".lake/tpcds/v2"           # runner=local; relative to the directory holding tiers.yml
 _TIER_KEYS = {"sf", "runner", "instance_type", "memory_limit", "memory_limit_sweep", "threads", "expect",
-              "query_timeout_s", "warm_repeats"}
+              "query_timeout_s", "warm_repeats", "readers"}
 _DEFAULT_KEYS = {"lake_root", "query_timeout_s", "warm_repeats"}
 _UNITS = {"KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "KIB": 2**10, "MIB": 2**20, "GIB": 2**30}
 
@@ -53,6 +53,7 @@ class Tier:
     query_timeout_s: int
     warm_repeats: int
     expect: tuple[Expect, ...] = ()
+    readers: tuple[int, ...] = (1,)           # concurrent read_only processes to measure; (1,) = no concurrency phase
 
 
 def parse_byte_size(s: str) -> int:
@@ -102,7 +103,10 @@ def load_tiers(path: Path, account_id: str) -> dict[TierName, Tier]:
         for e in expect:
             if e.outcome not in ("ok", "oom", "timeout", "error") or (e.memory_limit and e.memory_limit not in limits):
                 raise ValueError(f"tier {name}: bad expect {e}")
+        readers = tuple(t.get("readers", [1]))
+        if not readers or any(not isinstance(n, int) or n < 1 for n in readers):
+            raise ValueError(f"tier {name}: readers must be a non-empty list of positive ints, got {readers}")
         tiers[TierName(name)] = Tier(TierName(name), sf, runner, limits, t.get("threads"),
                                      f"{lake_root}/sf={sf:g}", int(t["query_timeout_s"]), int(t["warm_repeats"]),
-                                     expect)
+                                     expect, readers)
     return tiers

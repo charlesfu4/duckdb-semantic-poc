@@ -6,6 +6,7 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import statistics
 import subprocess
 import sys
 import time
@@ -16,8 +17,9 @@ from types import SimpleNamespace
 import duckdb
 
 from slbench.lake import ensure_tpcds
-from slbench.measure import measure
-from slbench.record import Failed, Ok, QueryResult, RunContext, append, append_refusal, classify_limiter
+from slbench.measure import measure, measure_readers
+from slbench.publish import NEXT, clear_next, publish
+from slbench.record import Concurrent, Failed, Ok, QueryResult, RunContext, append, append_refusal, classify_limiter
 from slbench.suite import SuiteError, check_refusals, load_suite, release_warehouse
 from slbench.tiers import Ec2Runner, load_tiers
 
@@ -34,12 +36,16 @@ def _dbt_build(tier, warehouse_dir: Path) -> float:
     lake_root = str(Path(tier.lake_prefix).parent)
     cmd = [str(Path(sys.executable).parent / "dbt"), "build", "--vars",
            json.dumps({"lake_root": lake_root, "sf": f"{tier.sf:g}"})]
+    clear_next(warehouse_dir)
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, cwd=ROOT / "dbt", capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=ROOT / "dbt", capture_output=True, text=True,
+                       env={**os.environ, "SL_WAREHOUSE_DIR": str(warehouse_dir), "SL_WAREHOUSE_FILE": NEXT})
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
         raise SystemExit(f"dbt build failed ({r.returncode})")
-    return time.perf_counter() - t0
+    elapsed = time.perf_counter() - t0
+    publish(warehouse_dir)
+    return elapsed
 
 
 def run(tier_name: str, update_golden: bool = False) -> int:
@@ -60,8 +66,11 @@ def run(tier_name: str, update_golden: bool = False) -> int:
     warehouse_dir = ROOT / ".warehouse"
     warehouse_dir.mkdir(exist_ok=True)
     threads = tier.threads or os.cpu_count() or 1
-    os.environ.update(SL_WAREHOUSE_DIR=str(warehouse_dir), SL_THREADS=str(threads),
-                      SL_MEMORY_LIMIT=tier.memory_limits[0])
+    # In-process MetricFlow opens a scratch file also named warehouse.duckdb (same catalog, same SQL), so it never
+    # takes a lock on the published file that readers use. The dbt build gets the real dir via _dbt_build.
+    mf_dir = warehouse_dir / "mf"
+    mf_dir.mkdir(exist_ok=True)
+    os.environ.update(SL_WAREHOUSE_DIR=str(mf_dir), SL_THREADS=str(threads), SL_MEMORY_LIMIT=tier.memory_limits[0])
     ensure_tpcds(tier, str(warehouse_dir / "gen"))
     dbt_build_s = _dbt_build(tier, warehouse_dir)
     warehouse = warehouse_dir / "warehouse.duckdb"
@@ -88,8 +97,23 @@ def run(tier_name: str, update_golden: bool = False) -> int:
             append(QueryResult(mctx, q.name, q.sql_sha256, q.compile_ms, o, classify_limiter(o, threads)),
                    str(RESULTS))
             bad += (isinstance(o, Ok) and not o.oracle_match) or (isinstance(o, Failed) and o.kind == "error")
+        if tier.readers != (1,):
+            bad += _run_readers(tier, suite, warehouse, mctx, threads)
     print(f"run_id={run_id} dbt_build_s={dbt_build_s:.1f} failures={bad}")
     return report(tier=tier_name) or int(bad > 0)
+
+
+def _run_readers(tier, suite, warehouse: Path, ctx: RunContext, threads: int) -> int:
+    """One record per (N, saved query): N read_only processes each run the whole suite warm_repeats times."""
+    bad = 0
+    for n in tier.readers:
+        outcomes = measure_readers(suite, warehouse, ctx.memory_limit, n, tier.threads, tier.query_timeout_s,
+                                   tier.warm_repeats)
+        for q in suite:
+            o = outcomes[q.name]
+            append(QueryResult(ctx, q.name, q.sql_sha256, q.compile_ms, o, "none", readers=n, concurrent=True), str(RESULTS))
+            bad += (isinstance(o, Concurrent) and o.oracle_match is False) or (isinstance(o, Failed) and o.kind == "error")
+    return bad
 
 
 def launch_cmd(tier_name: str, update_golden: bool = False) -> int:
@@ -123,7 +147,8 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
     cur = duckdb.connect().execute(_LATEST + (" where r.tier = $tier" if tier else ""),
                                    {"glob": str(RESULTS / "**/*.jsonl"), **({"tier": tier} if tier else {})})
     names = [d[0] for d in cur.description]
-    absent = dict.fromkeys(["kind", "oracle_match", "cold_ms", "warm_ms_p50", "peak_rss_bytes", "peak_spill_bytes"])
+    absent = dict.fromkeys(["kind", "oracle_match", "cold_ms", "warm_ms_p50", "peak_rss_bytes", "peak_spill_bytes",
+                            "readers", "reader_memory_limit", "completed", "errors", "lat_ms_p50", "lat_ms_p95", "qps"])
     rows = [SimpleNamespace(**{**absent, **dict(zip(names, r))}) for r in cur.fetchall()]
     tiers = load_tiers(ROOT / "tiers.yml", account_id="")
     order = list(tiers)
@@ -141,6 +166,9 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
         lines.append(f"{x.saved_query:36} {x.tier:5} {x.sf:>5g} {x.memory_limit:>6} {oracle:>7} {ms(x.cold_ms):>8} "
                      f"{ms(x.warm_ms_p50):>7} {mb(x.peak_rss_bytes):>7} {mb(x.peak_spill_bytes):>8} "
                      f"{x.limiter:>13}  {status}")
+    conc = [x for x in rows if x.record == "concurrency"]
+    bad += sum(x.status == "ok" and x.oracle_match is False for x in conc)
+    lines += _concurrency_lines(conc, order)
     lines.append("")
     for x in (x for x in rows if x.record == "refusal"):
         lines.append(f"refusal {x.saved_query}: {x.status}")
@@ -154,6 +182,38 @@ def report(pull_only: bool = False, tier: str | None = None) -> int:
     print(out)
     (RESULTS / "report.md").write_text("```\n" + out + "\n```\n")
     return int(bad > 0)
+
+
+def _concurrency_lines(rows: list, tier_order: list) -> list[str]:
+    """One block per (tier, memory cap): a row per reader count N with the suite's total qps and worst p95, then
+    each saved query. rss_mb is the peak of the summed reader RSS over the whole run at that N."""
+    if not rows:
+        return []
+    mb = lambda v: "-" if v is None else f"{v / 2**20:.0f}"  # noqa: E731
+    lines = ["", "concurrency: N read_only readers, memory_limit split N ways, each runs the suite K times shuffled",
+             f"{'saved_query':36} {'tier':5} {'N':>3} {'mem/rdr':>8} {'oracle':>7} {'p50_ms':>8} {'p95_ms':>8} "
+             f"{'qps':>7} {'rss_mb':>7} {'errors':>6}  status"]
+    keyf = lambda x: (tier_order.index(x.tier), x.memory_limit, x.readers)  # noqa: E731
+    groups: dict[tuple, list] = {}
+    for x in sorted(rows, key=keyf):
+        groups.setdefault(keyf(x), []).append(x)
+    for (_, mem, n), g in groups.items():
+        ok = [x for x in g if x.status == "ok"]
+        for x in sorted(g, key=lambda x: x.saved_query):
+            if x.status == "ok":
+                m = "-" if x.oracle_match is None else "match" if x.oracle_match else "MISMATCH"
+                lines.append(f"{x.saved_query:36} {x.tier:5} {n:>3} {x.reader_memory_limit:>8} {m:>7} "
+                             f"{x.lat_ms_p50:>8.0f} {x.lat_ms_p95:>8.0f} {x.qps:>7.2f} {mb(x.peak_rss_bytes):>7} "
+                             f"{x.errors:>6}  ok")
+            else:
+                lines.append(f"{x.saved_query:36} {x.tier:5} {n:>3} {'-':>8} {'-':>7} {'-':>8} {'-':>8} {'-':>7} "
+                             f"{mb(x.peak_rss_bytes):>7} {'-':>6}  {x.kind} @{mem}")
+        if ok:
+            lines.append(f"{'ALL (suite)':36} {g[0].tier:5} {n:>3} {ok[0].reader_memory_limit:>8} {'':>7} "
+                         f"{statistics.median(x.lat_ms_p50 for x in ok):>8.0f} {max(x.lat_ms_p95 for x in ok):>8.0f} "
+                         f"{sum(x.qps for x in ok):>7.2f} {mb(ok[0].peak_rss_bytes):>7} {sum(x.errors for x in ok):>6}  "
+                         f"(median p50, worst p95, total qps)")
+    return lines
 
 
 def main() -> None:
