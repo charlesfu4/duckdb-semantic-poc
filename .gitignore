@@ -8,4 +8,5 @@ dbt/.user.yml
 __pycache__/
 .terragrunt-cache/
 .terraform.lock.hcl.bak
-reports/
+reports/*
+!reports/report.html
