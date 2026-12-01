@@ -48,7 +48,7 @@ def fmt_sf(sf: float) -> str:
 
 
 def fmt_x(rel: float) -> str:
-    return f"{rel + 1:,.0f}×" if rel >= 1 else f"{rel * 100:.1f}%"
+    return f"{rel + 1:,.0f}×" if rel >= 10 else f"{rel * 100:.1f}%"
 
 
 # ---- reading the rows -----------------------------------------------------------------------------------------
