@@ -2,7 +2,7 @@
 TIER ?= xs
 
 infra:            ## one-time: bucket, IAM, launch template, budget alarm
-	cd infra/live/sl-poc && terragrunt run --all apply
+	cd infra/live/sl-poc && terragrunt run --all --non-interactive apply
 
 bench:            ## ensure data for TIER, build marts, run suite, write results
 	uv run slbench launch --tier $(TIER) $(BENCH_ARGS)    # TIER with runner=local runs in-process; ec2 tiers launch a self-terminating spot box
@@ -21,4 +21,4 @@ reap:             ## kill any runner instance still alive (belt and braces)
 
 destroy: reap     ## pulls results locally first, then deletes everything
 	uv run slbench report --pull-only
-	cd infra/live/sl-poc && terragrunt run --all destroy
+	cd infra/live/sl-poc && terragrunt run --all --non-interactive destroy
