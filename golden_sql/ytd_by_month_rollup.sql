@@ -4,7 +4,7 @@ SELECT
 FROM (
   SELECT
     metric_time__month
-    , FIRST_VALUE(store_net_paid_ytd_rollup) OVER (
+    , LAST_VALUE(store_net_paid_ytd_rollup) OVER (
       PARTITION BY metric_time__month
       ORDER BY metric_time__day
       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING

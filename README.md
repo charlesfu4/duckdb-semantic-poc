@@ -48,7 +48,7 @@ Each saved query targets a modelling problem where hand-written SQL usually goes
 | `on_hand_by_fiscal_period_warehouse` | inventory snapshots can't be summed over time, plus a 4-4-5 fiscal calendar | summing weekly stock overstates it ~260× |
 | `net_paid_by_category` | item category changes over time (SCD2); we count the category **recorded on the sale** | joining on the item's business key doubles revenue (**+99.9%**, measured) |
 | `catalog_by_ship_vs_bill_country` | one customer table in two roles (bill-to vs ship-to) | the two roles get mixed up |
-| `customers_and_ytd_by_month` | distinct customers + year-to-date (YTD) total on raw sales rows | correct, but **slow**: cost grows with rows × days (see findings) |
+| `customers_and_ytd_by_month` | distinct customers + year-to-date (YTD) total at month-end, on raw sales rows | correct, but **slow**: cost grows with rows × days (see findings) |
 | `ytd_by_month_rollup` | the same YTD, defined on a daily rollup | the fix for the above |
 | `total_net_paid_by_month` | one metric combining two sales channels | |
 | refusals (`dbt/refusals.yml`) | e.g. inventory grouped by store (inventory has no store) | must be **rejected**, not answered |
@@ -90,6 +90,8 @@ Full results are in [`reports/report.html`](reports/report.html). Tiers xs, s, m
 | `customers_and_ytd_by_month` (line-grain YTD) | 3.6 min | timeout (30 min) |
 
 **4. The scaling cliff is a modelling choice, not DuckDB.** MetricFlow compiles a cumulative `grain_to_date` metric on line-grain facts into a join of every calendar day against every raw row earlier in the year. The same metric defined on a daily rollup (`fct_store_sales_daily`) returns the same answer about 20,000× faster at SF10 (10 ms against 217 s) and stays at 10 ms at SF100. Define cumulative metrics on a rollup.
+
+At month grain, both YTD metrics report the value at month-end (`period_agg: last`). MetricFlow's default reports it on the month's first day. The xs run checks month-end against the oracles. The s, m and l timings above ran before the switch, with the first-day rule. The switch changes only which day's value each month reports (`FIRST_VALUE` to `LAST_VALUE` in the compiled SQL), so the timings are expected to hold. This expectation is not measured.
 
 **5. Memory caps cost speed, not answers.** At SF10, cutting DuckDB's memory from 24 GB to 512 MB slowed only the SCD2 query (2.2 s to 6.7 s, 875 MB spilled to NVMe). Nothing ran out of memory, including the line-grain YTD that `tiers.yml` predicted would (that prediction is marked FALSIFIED). At SF100 with 12 GB the SCD2 query spills 3.7 GB and takes 38 s.
 

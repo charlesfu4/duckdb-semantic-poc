@@ -205,10 +205,12 @@ metrics:
     type: cumulative
     input_metric: store_net_paid
     grain_to_date: year
+    period_agg: last                                 # month grain reports the YTD at month-end
   - name: store_net_paid_ytd_rollup                 # same answer as store_net_paid_ytd, from the daily rollup
     type: cumulative
     input_metric: store_net_paid_daily
     grain_to_date: year
+    period_agg: last                                 # month grain reports the YTD at month-end
   - name: total_net_paid                             # cross-channel: two facts, two agg_time_dimensions
     type: derived
     expr: store_net_paid + catalog_net_paid
