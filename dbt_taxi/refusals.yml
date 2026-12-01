@@ -1,0 +1,14 @@
+# Questions MetricFlow must reject: the dimension exists nowhere, or no entity path leads to it.
+# Same shape and meaning as dbt/refusals.yml: `control` is the same group-by asked of a metric that may answer it.
+refusals:
+  - name: tip_rate_by_payment_type
+    metrics: [card_tip_rate]
+    group_by: [tlc_payment__payment_type]
+    control: {metrics: [card_tip_rate], group_by: [trip__fleet]}
+    reason: fhvhv has no payment type, so payment_type lives only on the yellow and green payments model, which no entity links to the conformed trip fact
+
+  - name: trips_by_driver
+    metrics: [trips]
+    group_by: [driver__driver_id]
+    control: {metrics: [trips], group_by: [trip__fleet]}
+    reason: the TLC files carry no driver identifier for any fleet

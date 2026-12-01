@@ -133,7 +133,7 @@ def _ensure_raw(prefix: str, rel_dir: str, name: str, url: str, scratch_dir: str
         f = Path(prefix) / rel_dir / "_manifest.json"
         existing = RawFileManifest(**json.loads(f.read_text())) if f.exists() else None
     if existing:
-        print(f"lake: {prefix}/{rel_dir} complete (manifest present), skipping download")
+        print(f"lake: {rel_dir} complete (manifest present), skipping download")
         return existing
     out = (Path(scratch_dir) / "stage" if remote else Path(prefix)) / rel_dir
     out.mkdir(parents=True, exist_ok=True)

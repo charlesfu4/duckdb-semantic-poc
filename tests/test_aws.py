@@ -223,7 +223,8 @@ def test_pull_results_skips_files_already_local(tmp_path):
 
 def test_disabled_tiers_are_skipped_by_bench_all():
     tiers = load_tiers(ROOT / "tiers.yml", "1")
-    assert [n for n, t in tiers.items() if t.enabled] == ["xs", "s", "m", "l"]
+    assert [n for n, t in tiers.items() if t.enabled] == ["xs", "s", "m", "l", "taxi_xs"]
+    assert not tiers["taxi_s"].enabled and not tiers["taxi_m"].enabled
     assert tiers["l"].runner == Ec2Runner("r7gd.xlarge") and tiers["l"].memory_limits == ("24GB", "12GB")
     assert tiers["m"].memory_limits == ("24GB", "4GB", "1GB", "512MB")
 

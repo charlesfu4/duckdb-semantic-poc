@@ -1,0 +1,138 @@
+# Latest-spec semantic layer (dbt-core 1.12 OSS + MetricFlow 0.214), same dialect as dbt/. Each hard case is named where it is solved.
+models:
+  - name: time_spine
+    description: Day spine over the tier's window.
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        granularity: day
+
+  - name: fct_trips
+    semantic_model: {enabled: true, name: trips}
+    agg_time_dimension: picked_at
+    columns:
+      - name: trip_id
+        entity: {type: primary, name: trip}
+      - name: pu_zone_id
+        entity: {type: foreign, name: pickup_zone}     # HARD CASE role-playing zone: one dim_zone, two roles
+      - name: do_zone_id
+        entity: {type: foreign, name: dropoff_zone}
+      - name: picked_at
+        granularity: day
+        dimension: {type: time}
+      - name: fleet
+        dimension: {type: categorical}
+      - name: pickup_hour
+        dimension: {type: categorical}
+      - name: has_distance
+        dimension: {type: categorical}
+      - name: tip_eligible
+        dimension: {type: categorical}
+    metrics:
+      - name: trips
+        type: simple
+        agg: count
+        expr: trip_id
+      - name: base_fare                              # HARD CASE conformed money: fare_amount (yellow, green) and
+        type: simple                                  # base_passenger_fare (fhvhv) are one metric; total_amount has no fhvhv twin
+        agg: sum
+        expr: base_fare
+      - name: cbd_fee_total                          # HARD CASE schema drift: NULL before 2025-01 counts as 0 (staging)
+        type: simple
+        agg: sum
+        expr: cbd_fee
+      - name: card_tips                              # HARD CASE filtered ratio: yellow and green record tips only on card
+        type: simple                                  # trips; fhvhv records all. The same eligibility filter on both sides.
+        agg: sum
+        expr: tip
+        filter: "{{ Dimension('trip__tip_eligible') }} = true"
+      - name: card_fare
+        type: simple
+        agg: sum
+        expr: base_fare
+        filter: "{{ Dimension('trip__tip_eligible') }} = true"
+      - name: median_trip_minutes                    # HARD CASE non-additive: an exact PERCENTILE_CONT, never an average of medians
+        type: simple
+        agg: median
+        expr: trip_minutes
+      - name: fare_with_distance                     # HARD CASE ratio of sums: zero-distance trips leave both sides
+        type: simple
+        agg: sum
+        expr: base_fare
+        filter: "{{ Dimension('trip__has_distance') }} = true"
+      - name: trip_miles
+        type: simple
+        agg: sum
+        expr: trip_miles
+      - name: airport_pickups
+        type: simple
+        agg: count
+        expr: trip_id
+        filter: "{{ Dimension('pickup_zone__is_airport') }} = true"
+      - name: airport_dropoffs
+        type: simple
+        agg: count
+        expr: trip_id
+        filter: "{{ Dimension('dropoff_zone__is_airport') }} = true"
+      - name: airport_trips                          # touches an airport at either end, counted once
+        type: simple
+        agg: count
+        expr: trip_id
+        filter: "{{ Dimension('pickup_zone__is_airport') }} = true or {{ Dimension('dropoff_zone__is_airport') }} = true"
+
+  - name: fct_trips_daily
+    semantic_model: {enabled: true, name: trips_daily}
+    agg_time_dimension: picked_on
+    primary_entity: trip_day
+    columns:
+      - name: picked_on
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: daily_trips
+        type: simple
+        agg: sum
+        expr: trips
+
+  - name: dim_zone
+    semantic_model: {enabled: true, name: zone}
+    columns:
+      - name: zone_id
+        entity: {type: primary, name: zone}
+      - name: pickup_zone_id
+        entity: {type: unique, name: pickup_zone}
+      - name: dropoff_zone_id
+        entity: {type: unique, name: dropoff_zone}
+      - name: borough
+        dimension: {type: categorical}
+      - name: zone_name
+        dimension: {type: categorical}
+      - name: is_airport
+        dimension: {type: categorical}
+
+  - name: fct_tlc_payments
+    semantic_model: {enabled: true, name: tlc_payments}
+    columns:
+      - name: tlc_payment_id
+        entity: {type: primary, name: tlc_payment}
+      - name: payment_type
+        dimension: {type: categorical}
+
+metrics:
+  - name: cbd_fee_per_trip
+    type: ratio
+    numerator: cbd_fee_total
+    denominator: trips
+  - name: card_tip_rate
+    type: ratio
+    numerator: card_tips
+    denominator: card_fare
+  - name: fare_per_mile
+    type: ratio
+    numerator: fare_with_distance
+    denominator: trip_miles
+  - name: trips_rolling_28d
+    type: cumulative
+    input_metric: daily_trips
+    window: 28 days

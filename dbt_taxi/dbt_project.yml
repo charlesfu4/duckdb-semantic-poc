@@ -1,0 +1,21 @@
+name: sl_poc_taxi
+version: "1.0"
+profile: sl_poc_taxi
+model-paths: [models]
+macro-paths: [macros]
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  # Set by `slbench` from tiers.yml. Defaults make `dbt parse` work with no tier.
+  lake_root: "../.lake/taxi/v1"
+  fleets: [yellow, green]
+  months: ["2024-12", "2025-01"]
+  window_start: "2024-12-01"
+  window_end: "2025-01-31"
+
+models:
+  sl_poc_taxi:
+    +materialized: table          # marts are native DuckDB tables on local NVMe; the semantic layer reads only these
+    staging:
+      +materialized: view

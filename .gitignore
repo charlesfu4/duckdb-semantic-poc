@@ -10,3 +10,7 @@ __pycache__/
 .terraform.lock.hcl.bak
 reports/*
 !reports/report.html
+
+dbt_taxi/target/
+dbt_taxi/logs/
+dbt_taxi/.user.yml

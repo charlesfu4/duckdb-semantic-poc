@@ -88,6 +88,7 @@ def load_suite(dbt_dir: Path, golden_dir: Path, *, update_golden: bool = False) 
         sql, compile_ms = _explain_sql(dbt_dir, saved_query_name=n)
         golden = golden_dir / f"{n}.sql"
         if update_golden:
+            golden_dir.mkdir(exist_ok=True)
             golden.write_text(sql + "\n")
         elif not golden.exists() or sha256(sql) != sha256(golden.read_text().strip()):
             drifted.append(n)

@@ -262,6 +262,43 @@ Before tiers m and l (orchestrator):
     - *Peak RSS was the parent's.* Every m sweep row showed 3,682,287,616 bytes, including a 14 ms query, and every l row about 23.7 GB. Linux keeps `ru_maxrss` across `exec`, so a spawned child inherits its parent's peak. The child now reports `VmHWM` from `/proc/self/status`, which belongs to its own address space. `ru_maxrss` remains only for macOS.
     - *One slow query voided the reader phase.* At l, reader 0's untimed oracle check never finished the line-grain YTD query, so no reader got to "ready" and all 14 cells said `timeout`. At m, 8 readers running the 218 s YTD query missed the shared deadline and lost every other query's numbers. Readers now run only the queries that were `ok` alone at that cap with p50 at most `READER_MAX_P50_MS` (60 s). The run log names the queries left out. Concurrency measures interactive queries; a query that takes minutes alone is not one.
 
+## NYC taxi suite (second dataset, same harness)
+
+TPC-DS is clean, synthetic, and one fixed schema. The taxi suite runs the same two claims on NYC TLC trip records (yellow, green, fhvhv), which have schema drift, three money vocabularies, and dirty rows. Tier names stay unique across datasets, so run ids, "latest run per tier" and the results layout are unchanged. `slbench/datasets.py` is the registry (dbt project, golden dir, lake path, ensure function, dbt vars); a tier names its `dataset` and takes that dataset's own keys (`sf`, or `window` plus `fleets`).
+
+**Tiers** (measured rows, not estimates). `taxi_xs`: 2024-12..2025-01, yellow+green, 7,245,917 trips, laptop. `taxi_s`: same window, +fhvhv, 48,720,434 trips, r7gd.large. `taxi_m`: 2024-07..2025-06, all three, 285,145,800 trips (6.6 GB of Parquet), r7gd.xlarge with a memory sweep. `taxi_s` and `taxi_m` are defined, `enabled: false`, and not yet run. Both windows cross 2025-01, where `cbd_congestion_fee` first appears.
+
+**Data-quality contract.** One definition, encoded twice and independently: in staging (`stg_trips`) and in each oracle.
+
+- A trip counts only when its pickup is in the file's month.
+- A trip is dropped when its fare is below 0, its distance is below 0, or its duration is 0 or less or over 6 h. Fare is `fare_amount` (yellow, green) or `base_passenger_fare` (fhvhv); duration is the timestamp difference (yellow, green) or `trip_time` (fhvhv). The first rule that fires names the reason.
+- Dropped trips go to `fct_trip_rejects` (fleet, month, reason). Measured at taxi_xs: yellow 228,962 of 7,143,597 (3.2%, almost all negative fares), green 971 of 102,320 (0.9%).
+- `cbd_congestion_fee`: NULL means 0. A date cutoff is wrong, because 401 yellow and 1,184 fhvhv trips picked up before 2025-01-05 were charged the fee.
+- Tip rate counts card trips for yellow and green (`payment_type = 1`) and all trips for fhvhv. `payment_type` 0 (9 to 15% of yellow) and NULL (3.7% of green) are excluded. Cash trips record a tip on about 0% of rows, so cash tips are not recorded.
+- Zones 264 and 265 form the "Unknown" borough. Their trips stay in totals and never count as airport trips (airports are the zones named "Airport": EWR, JFK, LaGuardia). They are 4% of fhvhv dropoffs.
+- Distance 0 is not a reject. It is left out of fare per mile only.
+- Timestamps are naive NYC local time. Daylight-saving gaps and overlaps are noted, not corrected. Real outliers inside the contract (trips of thousands of miles) are kept.
+
+**Phase 0 findings.**
+
+- Schema drift is only `cbd_congestion_fee` (DOUBLE; absent 2024-07..2024-12, present from 2025-01, all fleets), plus the airport column name (`Airport_fee` in yellow, `airport_fee` in fhvhv). There are no INT/DOUBLE flips.
+- `read_parquet` over mixed files without `union_by_name` depends on file order: Dec first silently drops the column and later queries get a binder error; Jan first fails with "schema mismatch in glob". With `union_by_name`, December reads NULL. The loader stores files unchanged; the raw views read with `union_by_name`.
+- MetricFlow 0.214 swaps the percentile names. `percentile_type: continuous` compiles to `approx_quantile`, while `approximate_continuous` compiles to an exact value. `agg: median` (or `agg: percentile` with no type) compiles to an exact `PERCENTILE_CONT`, which is what `median_trip_minutes` uses. `agg_params` is not valid in this spec.
+- Real row counts and per-fleet reject rates are above; the HVFHV reject rate is about 0.01%.
+
+**Shape.** `fct_trips` is one conformed fact (`fleet` dimension, `trip_id` packed into one BIGINT from fleet, file month and file row, because a string key over 285M rows would dominate memory). `fct_trips_daily` is a daily rollup that exists only for the rolling metric, the same lesson as `ytd_by_month_rollup`. `dim_zone` plays two roles (`pickup_zone`, `dropoff_zone`). `time_spine` is built from the tier window.
+
+**Deviations from the plan, and why.**
+
+1. No dbt `sources:` file. Source `meta` is rendered without project macros, so it cannot call the macro that builds the file list for the tier's months. `raw_yellow`, `raw_green`, `raw_fhvhv` and `raw_zones` are views over the lake files instead. The oracles read these views, never a staging model or a mart, so the contract logic is independent; the file reading is shared. A fleet outside the tier gets an empty view with the columns the models and oracles use, so one SQL text runs at every tier.
+2. Refusal 1 (tip rate by `payment_type`) is true by construction. fhvhv has no payment type, so `payment_type` lives on `fct_tlc_payments` (yellow and green only), and no entity links it to `fct_trips`. A metric on `fct_trips` grouped by it has no join path. If it were a nullable column on `fct_trips`, MetricFlow would answer with a NULL group instead of refusing. Cost: tip rate by payment type is unanswerable even for yellow and green.
+3. The cbd trap is `avg(cbd_congestion_fee)` spread over the window, not a file read without `union_by_name` (Phase 0 showed that fails or drops the column, which is a load error, not a wrong number). The airport and fare traps are unchanged from the plan. The fare-per-mile trap guards the division with `nullif`: DuckDB divides by zero to `inf`, which would not survive the results JSON.
+4. `expect.query` is validated when a run starts (against the suite just loaded), not in `load_tiers`, which has no access to the dbt project.
+
+**Measured at taxi_xs (laptop, 4 GB, 4 threads).** All 7 oracles match; both refusals refused. Warm p50 is 1 to 106 ms; the slowest are `fare_per_mile_by_pickup_borough` (106 ms) and `median_trip_minutes_by_borough_hour` (98 ms). `dbt build` takes about 4 s. Trap errors against the oracle: `fare_per_mile` +6,002%, `cbd_fee` +97%, `fare_and_trips` +43%, `card_tip_rate` +30%, `airport_trips` +22%, `median_trip_minutes` +0.9%. The median trap is small because zone medians are close together; it is not zero.
+
+**Open before the EC2 tiers.** The read-only measuring processes open the warehouse without an S3 secret, and the raw views point at `s3://` on EC2, so the oracle query would fail there. `measure._connect` needs the credential-chain secret for taxi tiers. This was not run (laptop only).
+
 ## Open questions and risks
 
 - Is synthetic TPC-DS acceptable as evidence for your stakeholders, or do they need one real dataset? If so, add NYC TLC HVFHV as a fixed-size *probe* on tier l, not as a tier.

@@ -87,3 +87,34 @@ tiers:
       - {query: customers_and_ytd_by_month, outcome: oom}
       - {query: net_paid_by_category, outcome: oom, memory_limit: 50GB}
       - {query: total_net_paid_by_month, outcome: ok}
+
+  # NYC taxi (TLC trip records, windows cross 2025-01 so cbd_congestion_fee appears mid-window). Row counts measured.
+  # taxi_s and taxi_m are defined, disabled and not yet run (`make bench TIER=taxi_s` still runs one).
+  taxi_xs:                          # 7,245,917 trips. Laptop.
+    dataset: taxi
+    window: ["2024-12", "2025-01"]
+    fleets: [yellow, green]
+    runner: local
+    memory_limit: 4GB
+    threads: 4
+    readers: [1, 4]
+
+  taxi_s:                           # 48,720,434 trips, +fhvhv. Smallest box.
+    enabled: false
+    dataset: taxi
+    window: ["2024-12", "2025-01"]
+    fleets: [yellow, green, fhvhv]
+    runner: ec2
+    instance_type: r7gd.large       # 2 vCPU, 16 GiB, 118 GB NVMe
+    memory_limit: 12GB
+
+  taxi_m:                           # 285,145,800 trips, 6.6 GB of Parquet. One year, all three fleets.
+    enabled: false
+    dataset: taxi
+    window: ["2024-07", "2025-06"]
+    fleets: [yellow, green, fhvhv]
+    runner: ec2
+    instance_type: r7gd.xlarge      # 4 vCPU, 32 GiB, 237 GB NVMe
+    memory_limit_sweep: [24GB, 8GB, 2GB]
+    readers: [1, 4]
+    warm_repeats: 2

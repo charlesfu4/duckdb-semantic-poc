@@ -1,0 +1,53 @@
+# The benchmark suite IS this list. Consumers and the harness run the same names.
+# Every entry needs dbt_taxi/oracles/<name>.sql (hand-written, reads the raw views, never a mart); `slbench` refuses to run otherwise.
+saved_queries:
+  - name: fare_and_trips_by_fleet_month
+    description: One conformed fare metric over three fleets that name money differently.
+    query_params:
+      metrics: [base_fare, trips]
+      group_by:
+        - "Dimension('trip__fleet')"
+        - "TimeDimension('metric_time', 'month')"
+
+  - name: cbd_fee_by_month
+    description: Schema drift. cbd_congestion_fee exists only from 2025-01; before that the fee is 0, not unknown.
+    query_params:
+      metrics: [cbd_fee_per_trip, cbd_fee_total, trips]
+      group_by:
+        - "TimeDimension('metric_time', 'month')"
+
+  - name: card_tip_rate_by_borough
+    description: Ratio with the same eligibility filter on both sides (card trips for yellow and green, all fhvhv trips).
+    query_params:
+      metrics: [card_tip_rate]
+      group_by:
+        - "Dimension('pickup_zone__borough')"
+
+  - name: median_trip_minutes_by_borough_hour
+    description: Non-additive percentile by pickup borough and hour of day.
+    query_params:
+      metrics: [median_trip_minutes]
+      group_by:
+        - "Dimension('pickup_zone__borough')"
+        - "Dimension('trip__pickup_hour')"
+
+  - name: fare_per_mile_by_pickup_borough
+    description: Ratio of sums, with zero-distance trips excluded from both sides.
+    query_params:
+      metrics: [fare_per_mile]
+      group_by:
+        - "Dimension('pickup_zone__borough')"
+
+  - name: airport_trips_by_month
+    description: Role-playing zone. Trips that touch an airport at pickup, dropoff or either end.
+    query_params:
+      metrics: [airport_trips, airport_pickups, airport_dropoffs]
+      group_by:
+        - "TimeDimension('metric_time', 'month')"
+
+  - name: trips_rolling_28d_daily
+    description: Rolling 28-day trip count, defined on the daily rollup.
+    query_params:
+      metrics: [trips_rolling_28d]
+      group_by:
+        - "TimeDimension('metric_time', 'day')"
