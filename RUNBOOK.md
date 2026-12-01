@@ -9,6 +9,7 @@ Nothing in this repo reads `~/.aws/credentials` or uses a default profile. Every
 ```sh
 export SL_AWS_PROFILE=<your-scoped-profile>      # required in every shell that runs make infra/bench/destroy
 export SL_POC_ALERT_EMAIL=<you@example.com>      # budget alerts; AWS emails a confirmation link
+export SL_TG_STATE_BUCKET=<your-state-bucket>     # Terraform state; see "State bucket" below
 aws --profile "$SL_AWS_PROFILE" sts get-caller-identity   # confirm the account is the one you expect
 ```
 
@@ -106,7 +107,7 @@ The policy can create EC2 resources, but it can only delete, modify, stop or ter
 
 ## 1. State bucket
 
-`infra/live/root.hcl` defaults to `ccfu-terragrunt-state-v1` and `tg-lock-table`. If your scoped profile is in a **different account** than that bucket, create a pair in this account and export their names (the bucket name must be globally unique):
+`infra/live/root.hcl` reads the state bucket from `SL_TG_STATE_BUCKET` (required) and the lock table from `SL_TG_LOCK_TABLE` (default `tg-lock-table`). To reuse an existing state bucket, export its name. Otherwise create a pair in this account (the bucket name must be globally unique):
 
 ```sh
 export SL_TG_STATE_BUCKET=sl-poc-tfstate-<account-id>

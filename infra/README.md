@@ -73,7 +73,7 @@ flowchart TD
 
 `root.hcl` sets:
 
-- **State:** the existing bucket `ccfu-terragrunt-state-v1` under the key prefix `sl-poc/`, with lock table `tg-lock-table`. `disable_bucket_update = true` stops Terragrunt from changing that shared bucket's settings.
+- **State:** the bucket named by `SL_TG_STATE_BUCKET` (required) under the key prefix `sl-poc/`, with lock table `tg-lock-table`. `disable_bucket_update = true` stops Terragrunt from changing that shared bucket's settings.
 - **Provider:** `profile = get_env("SL_AWS_PROFILE")`, with **no default**. A forgotten export fails instead of silently using another profile.
 - **Tags:** `default_tags { Project = "sl-poc" }` on every resource. The permission model below depends on this tag.
 
