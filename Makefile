@@ -1,6 +1,8 @@
 # The whole user surface. Every target is a thin call into `slbench`.
 TIER ?= xs
 
+.PHONY: infra bench bench-all query report reap destroy
+
 infra:            ## one-time: bucket, IAM, launch template, budget alarm
 	cd infra/live/sl-poc && terragrunt run --all --non-interactive apply
 
