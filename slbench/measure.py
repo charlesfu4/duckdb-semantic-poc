@@ -84,10 +84,18 @@ def _trap_rel_error(oracle, trap) -> float | None:
     return abs(total(trap) - base) / abs(base) if base else None
 
 
+def _has_s3_views(con) -> bool:
+    """Taxi's raw_* views read the lake directly, so on EC2 the oracles need the same S3 access dbt had."""
+    return con.execute("SELECT count(*) FROM duckdb_views() WHERE NOT internal AND sql LIKE '%s3://%'").fetchone()[0] > 0
+
+
 def _connect(warehouse: str, memory_limit: str, threads: int | None, spill_dir: str):
     """The one way every measuring process opens the warehouse: read_only, capped."""
     import duckdb
     con = duckdb.connect(warehouse, read_only=True)
+    if _has_s3_views(con):
+        con.execute("INSTALL httpfs; LOAD httpfs")
+        con.execute("CREATE SECRET (TYPE s3, PROVIDER credential_chain, REGION 'eu-north-1')")
     con.execute(f"SET memory_limit='{memory_limit}'; SET temp_directory='{spill_dir}'; SET enable_progress_bar=false")
     if threads:
         con.execute(f"SET threads={threads}")

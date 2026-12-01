@@ -224,3 +224,48 @@ def test_ensure_taxi_downloads_each_month_once(tmp_path, monkeypatch):
     assert (tmp_path / "lake/green/month=2024-12/green_tripdata_2024-12.parquet").exists()
     ensure_taxi(tier, str(tmp_path / "scratch"))
     assert len(fetched) == 3
+
+
+def test_connect_detects_views_reading_s3(tmp_path):
+    from slbench.measure import _has_s3_views
+    con = duckdb.connect(str(tmp_path / "w.duckdb"))
+    con.execute("create view local_v as select 'local' as p")
+    assert not _has_s3_views(con)
+    con.execute("create view raw_v as select 's3://bucket/taxi/v1/' as p")
+    assert _has_s3_views(con)
+
+
+def test_ensure_taxi_s3_branch_uploads_file_then_manifest(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+
+    from botocore.exceptions import ClientError
+
+    from slbench.lake import ensure_taxi
+    from slbench.tiers import LocalRunner, Tier
+
+    class FakeS3:
+        def __init__(self):
+            self.objs = {}
+        def get_object(self, Bucket, Key):
+            if Key not in self.objs:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+            return {"Body": io.BytesIO(self.objs[Key])}
+        def upload_file(self, path, Bucket, Key):
+            self.objs[Key] = Path(path).read_bytes()
+        def put_object(self, Bucket, Key, Body):
+            self.objs[Key] = Body
+
+    src = tmp_path / "src.parquet"
+    duckdb.connect().execute(f"copy (select range as a from range(5)) to '{src}' (format parquet)")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url: io.BytesIO(src.read_bytes()))
+    tier = Tier("t", None, LocalRunner(), ("1GB",), None, "s3://b/taxi/v1", 1, 1,
+                dataset="taxi", window=("2025-01", "2025-01"), fleets=("green",))
+    s3 = FakeS3()
+    got = ensure_taxi(tier, str(tmp_path / "scratch"), s3)
+    assert got["green/month=2025-01"].rows == 5
+    assert set(s3.objs) == {"taxi/v1/zones/taxi_zone_lookup.csv", "taxi/v1/zones/_manifest.json",
+                            "taxi/v1/green/month=2025-01/green_tripdata_2025-01.parquet",
+                            "taxi/v1/green/month=2025-01/_manifest.json"}
+    assert not list((tmp_path / "scratch/stage").rglob("*.parquet"))
+    ensure_taxi(tier, str(tmp_path / "scratch"), s3)
