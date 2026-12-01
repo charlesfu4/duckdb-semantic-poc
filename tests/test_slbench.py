@@ -177,3 +177,50 @@ def test_readers_only_run_queries_that_were_interactive_alone():
     swept = {"fast": Ok(warm_ms_p50=5.0, **ok), "slow": Ok(warm_ms_p50=READER_MAX_P50_MS + 1, **ok),
              "dead": Failed("timeout", "", 1.0, 1, 0)}
     assert [q.name for q in _interactive([fast, slow, dead], swept)] == ["fast"]
+
+
+def test_tier_dataset_validation(tmp_path):
+    import pytest
+
+    from slbench.tiers import load_tiers
+
+    def tiers(body: str):
+        f = tmp_path / "t.yml"
+        f.write_text("defaults: {lake_root: 's3://b', query_timeout_s: 1, warm_repeats: 1}\ntiers:\n"
+                     f"  a: {{runner: local, memory_limit: 1GB, {body}}}\n")
+        return load_tiers(f, "")["a"]
+    t = tiers("dataset: taxi, window: [2024-12, 2025-01], fleets: [yellow, green]")
+    assert (t.dataset, t.sf, t.window, t.fleets) == ("taxi", None, ("2024-12", "2025-01"), ("yellow", "green"))
+    assert t.lake_prefix.endswith(".lake/taxi/v1")
+    d = tiers("sf: 0.1")
+    assert (d.dataset, d.sf, d.window) == ("tpcds", 0.1, None) and d.lake_prefix.endswith(".lake/tpcds/v2/sf=0.1")
+    for bad in ("dataset: nope, sf: 1",
+                "dataset: taxi, sf: 1, window: [2024-12, 2025-01], fleets: [yellow]",     # sf is tpcds-only
+                "sf: 1, fleets: [yellow]",                                                # window/fleets are taxi-only
+                "dataset: taxi, fleets: [yellow]",                                        # window required
+                "dataset: taxi, window: [2024-12, 2025-01]",                              # fleets required
+                "dataset: taxi, window: [2025-01, 2024-12], fleets: [yellow]",            # last before first
+                "dataset: taxi, window: [2024-12, 2025-13], fleets: [yellow]",
+                "dataset: taxi, window: [2024-12, 2025-01], fleets: [uber]"):
+        with pytest.raises(ValueError):
+            tiers(bad)
+
+
+def test_ensure_taxi_downloads_each_month_once(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+
+    from slbench.lake import ensure_taxi
+    from slbench.tiers import LocalRunner, Tier
+
+    src = tmp_path / "src.parquet"
+    duckdb.connect().execute(f"copy (select range as a from range(5)) to '{src}' (format parquet)")
+    fetched = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url: (fetched.append(url), io.BytesIO(src.read_bytes()))[1])
+    tier = Tier("t", None, LocalRunner(), ("1GB",), None, str(tmp_path / "lake"), 1, 1,
+                dataset="taxi", window=("2024-12", "2025-01"), fleets=("green",))
+    got = ensure_taxi(tier, str(tmp_path / "scratch"))
+    assert len(fetched) == 3 and got["green/month=2025-01"].rows == 5       # two months + the zone lookup
+    assert (tmp_path / "lake/green/month=2024-12/green_tripdata_2024-12.parquet").exists()
+    ensure_taxi(tier, str(tmp_path / "scratch"))
+    assert len(fetched) == 3

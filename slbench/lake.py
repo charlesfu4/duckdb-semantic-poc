@@ -1,20 +1,28 @@
-"""Raw TPC-DS data in S3 (or a local dir for runner=local). One way to produce it: dsdgen with the pinned
-DuckDB, so every tier's data comes from the same generator version.
+"""Raw data in S3 (or a local dir for runner=local).
 
+TPC-DS: one way to produce it, dsdgen with the pinned DuckDB, so every tier's data comes from the same generator version.
 Layout:  {lake_prefix}/{table}/data_{n}.parquet  +  {lake_prefix}/_manifest.json  (lake_prefix is a local dir or s3://)
+
+NYC taxi: the TLC files from CloudFront, stored unchanged (schema drift is dbt staging's job, not the loader's).
+Layout:  {lake_prefix}/{fleet}/month=YYYY-MM/{fleet}_tripdata_YYYY-MM.parquet  +  _manifest.json beside each file
+         {lake_prefix}/zones/taxi_zone_lookup.csv  +  _manifest.json
 """
 from __future__ import annotations
 
 import json
 import shutil
 import time
+import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import duckdb
 
 from slbench import aws
-from slbench.tiers import Tier
+
+if TYPE_CHECKING:
+    from slbench.tiers import Tier
 
 
 @dataclass(frozen=True)
@@ -99,3 +107,66 @@ def ensure_tpcds(tier: Tier, scratch_dir: str, s3=None) -> LakeManifest:
     else:
         (out_dir / "_manifest.json").write_text(json.dumps(asdict(m)))
     return m
+
+
+CLOUDFRONT = "https://d37ci6vzurychx.cloudfront.net"
+
+
+@dataclass(frozen=True)
+class RawFileManifest:
+    """Written after the file, so its presence means the file is complete. Re-runs check it and skip."""
+    url: str
+    bytes: int
+    rows: int | None                          # parquet footer count; None for the zone CSV
+    download_s: float
+
+
+def _ensure_raw(prefix: str, rel_dir: str, name: str, url: str, scratch_dir: str, s3=None) -> RawFileManifest:
+    """One raw file at {prefix}/{rel_dir}/{name}: skip when its manifest exists, else download, then manifest last.
+    Local lakes download into place; S3 lakes download to scratch_dir/stage and upload."""
+    remote = prefix.startswith("s3://")
+    if remote:
+        bucket, key_prefix = aws.split_s3(prefix)
+        text = aws.read_text(s3, bucket, f"{key_prefix}/{rel_dir}/_manifest.json")
+        existing = RawFileManifest(**json.loads(text)) if text else None
+    else:
+        f = Path(prefix) / rel_dir / "_manifest.json"
+        existing = RawFileManifest(**json.loads(f.read_text())) if f.exists() else None
+    if existing:
+        print(f"lake: {prefix}/{rel_dir} complete (manifest present), skipping download")
+        return existing
+    out = (Path(scratch_dir) / "stage" if remote else Path(prefix)) / rel_dir
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    part = out / (name + ".part")
+    with urllib.request.urlopen(url) as r, part.open("wb") as fh:
+        shutil.copyfileobj(r, fh)
+    part.rename(out / name)
+    download_s = time.perf_counter() - t0
+    rows = (duckdb.connect().execute("SELECT count(*) FROM read_parquet(?)", [str(out / name)]).fetchone()[0]
+            if name.endswith(".parquet") else None)
+    m = RawFileManifest(url, (out / name).stat().st_size, rows, download_s)
+    if remote:
+        s3.upload_file(str(out / name), bucket, f"{key_prefix}/{rel_dir}/{name}")
+        s3.put_object(Bucket=bucket, Key=f"{key_prefix}/{rel_dir}/_manifest.json", Body=json.dumps(asdict(m)).encode())
+        shutil.rmtree(out, ignore_errors=True)
+    else:
+        (out / "_manifest.json").write_text(json.dumps(asdict(m)))
+    print(f"lake: downloaded {url} ({m.bytes / 1e6:.0f} MB, {download_s:.1f} s)")
+    return m
+
+
+def ensure_taxi(tier: Tier, scratch_dir: str, s3=None) -> dict[str, RawFileManifest]:
+    """Idempotent: downloads every missing (fleet, month) of the tier's window plus the zone lookup, keyed by rel_dir.
+    Months already in the lake are never touched, so a larger tier reuses a smaller tier's files."""
+    from slbench.datasets import months
+    remote = tier.lake_prefix.startswith("s3://")
+    s3 = s3 or (aws.session().client("s3") if remote else None)
+    out = {"zones": _ensure_raw(tier.lake_prefix, "zones", "taxi_zone_lookup.csv",
+                                f"{CLOUDFRONT}/misc/taxi_zone_lookup.csv", scratch_dir, s3)}
+    for fleet in tier.fleets:
+        for month in months(tier.window):
+            name = f"{fleet}_tripdata_{month}.parquet"
+            rel = f"{fleet}/month={month}"
+            out[rel] = _ensure_raw(tier.lake_prefix, rel, name, f"{CLOUDFRONT}/trip-data/{name}", scratch_dir, s3)
+    return out

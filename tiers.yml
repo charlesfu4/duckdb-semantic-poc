@@ -7,10 +7,13 @@
 # it to one cap of a sweep. outcome is ok | oom | timeout | error. `slbench report` lists every falsified one.
 # A query with no entry has no prediction.
 #
+# dataset: tpcds (default) takes sf. taxi takes window [first month, last month] and fleets (yellow, green, fhvhv).
+# Tier names are unique across datasets.
+#
 # enabled: false keeps a tier defined but out of `make bench-all` (`make bench TIER=xl` still runs it).
 
 defaults:
-  lake_root: "s3://sl-poc-lake-{account_id}/tpcds/v2"   # v2 = DuckDB 2.x dsdgen (TPC-DS v4 data); never mix with 1.x data
+  lake_root: "s3://sl-poc-lake-{account_id}"   # each dataset adds its path: tpcds/v2 (DuckDB 2.x dsdgen = TPC-DS v4 data; never mix with 1.x), taxi/v1
   query_timeout_s: 1800
   warm_repeats: 5
 

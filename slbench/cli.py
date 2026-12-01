@@ -16,7 +16,7 @@ from pathlib import Path
 import duckdb
 
 from slbench import aws, launch
-from slbench.lake import ensure_tpcds
+from slbench.datasets import DATASETS
 from slbench.measure import measure, measure_readers
 from slbench.publish import NEXT, clear_next, publish
 from slbench.record import Concurrent, Failed, Ok, Outcome, QueryResult, RunContext, append, append_refusal, classify_limiter, read_latest
@@ -36,12 +36,11 @@ def _git_sha() -> str:
 
 
 def _dbt_build(tier, warehouse_dir: Path) -> float:
-    lake_root = tier.lake_prefix.rsplit("/", 1)[0]   # not Path: it would turn s3:// into s3:/
-    cmd = [str(Path(sys.executable).parent / "dbt"), "build", "--vars",
-           json.dumps({"lake_root": lake_root, "sf": f"{tier.sf:g}"})]
+    ds = DATASETS[tier.dataset]
+    cmd = [str(Path(sys.executable).parent / "dbt"), "build", "--vars", json.dumps(ds.dbt_vars(tier))]
     clear_next(warehouse_dir)
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, cwd=ROOT / "dbt", capture_output=True, text=True,
+    r = subprocess.run(cmd, cwd=ds.dbt_dir, capture_output=True, text=True,
                        env={**os.environ, "SL_WAREHOUSE_DIR": str(warehouse_dir), "SL_WAREHOUSE_FILE": NEXT})
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
@@ -60,9 +59,9 @@ def run(tier_name: str, update_golden: bool = False) -> int:
     or a query fails with a plain error (oom and timeout are findings, not harness failures).
 
     tier = load_tiers(...)[tier_name]
-    ensure_tpcds(tier, scratch)                       # idempotent, skips when manifest exists
-    dbt build --vars {lake_root, sf} with SL_WAREHOUSE_DIR=/mnt/nvme (or ./.warehouse), timed -> dbt_build_s
-    suite = load_suite(dbt_dir, golden_dir)          # raises before timing if suite and oracles disagree
+    datasets.ensure(tier, scratch)                    # idempotent, skips when manifest exists
+    dbt build --vars datasets.dbt_vars(tier) with SL_WAREHOUSE_DIR=/mnt/nvme (or ./.warehouse), timed -> dbt_build_s
+    suite = load_suite(ds.dbt_dir, ds.golden_dir)          # raises before timing if suite and oracles disagree
     for memory_limit in tier.memory_limits:
         for q in suite: append(QueryResult(ctx, q.name, q.sql_sha256, q.compile_ms,
                                            measure(q, warehouse, memory_limit, ...)), results_uri)
@@ -79,20 +78,23 @@ def run(tier_name: str, update_golden: bool = False) -> int:
     mf_dir = warehouse_dir / "mf"
     mf_dir.mkdir(exist_ok=True)
     os.environ.update(SL_WAREHOUSE_DIR=str(mf_dir), SL_THREADS=str(threads), SL_MEMORY_LIMIT=tier.memory_limits[0])
-    ensure_tpcds(tier, str(warehouse_dir / "gen"))
+    ds = DATASETS[tier.dataset]
+    lake_rows = ds.lake_rows(ds.ensure(tier, str(warehouse_dir / "gen")))
     dbt_build_s = _dbt_build(tier, warehouse_dir)
     warehouse = warehouse_dir / "warehouse.duckdb"
     try:
-        suite = load_suite(ROOT / "dbt", ROOT / "golden_sql", update_golden=update_golden)
-        refusals = check_refusals(ROOT / "dbt")
+        suite = load_suite(ds.dbt_dir, ds.golden_dir, update_golden=update_golden)
+        if unknown := {e.query for e in tier.expect} - {q.name for q in suite}:
+            raise SuiteError(f"tier {tier_name} expects saved queries the {tier.dataset} suite lacks: {sorted(unknown)}")
+        refusals = check_refusals(ds.dbt_dir)
     except SuiteError as e:
         print(f"SuiteError: {e}", file=sys.stderr)
         return 2
     finally:
-        release_warehouse(ROOT / "dbt")
+        release_warehouse(ds.dbt_dir)
     sha = _git_sha()
     run_id = os.environ.get("SL_RUN_ID") or _new_run_id(tier_name, sha)
-    ctx = RunContext(run_id, tier_name, tier.sf, tier.runner.instance_type if on_box else "local", tier.memory_limits[0], threads, duckdb.__version__,
+    ctx = RunContext(run_id, tier_name, tier.dataset, tier.sf, lake_rows, tier.runner.instance_type if on_box else "local", tier.memory_limits[0], threads, duckdb.__version__,
                      version("metricflow"), sha, dbt_build_s, warehouse.stat().st_size)
     bad = 0
     for r in refusals:
@@ -175,7 +177,7 @@ def _launch_ec2(tier_name: str) -> int:
 
 def report(pull_only: bool = False, tier: str | None = None, html: str | None = None) -> int:
     """Reads every results.jsonl with DuckDB (s3 glob) and prints, per saved query, one row per tier:
-    sf, oracle_match, warm p50, cold, peak RSS, spill, status. Also writes results/report.md locally.
+    scale (sf, or taxi trip rows), oracle_match, warm p50, cold, peak RSS, spill, status. Also writes results/report.md locally.
 
     Shows the latest run of each tier (or only `tier`). Then refusal outcomes, then every prediction in
     tiers.yml that the run falsified. Nonzero if a refusal was answered or an oracle mismatched.
@@ -192,17 +194,18 @@ def report(pull_only: bool = False, tier: str | None = None, html: str | None = 
     tiers = load_tiers(ROOT / "tiers.yml", account_id="")
     order = list(tiers)
     q = sorted((x for x in rows if x.record == "query"),
-               key=lambda x: (x.saved_query, order.index(x.tier), x.memory_limit))
+               key=lambda x: (list(DATASETS).index(x.dataset), x.saved_query, order.index(x.tier), x.memory_limit))
+    scale = lambda x: f"{x.sf:g}" if x.sf is not None else f"{x.lake_rows / 1e6:.1f}M"  # noqa: E731
     mb = lambda v: "-" if v is None else f"{v / 2**20:.0f}"  # noqa: E731
     ms = lambda v: "-" if v is None else f"{v:.0f}"          # noqa: E731
-    lines = [f"{'saved_query':36} {'tier':5} {'sf':>5} {'mem':>6} {'oracle':>7} {'cold_ms':>8} {'p50_ms':>7} "
+    lines = [f"{'saved_query':36} {'tier':8} {'scale':>7} {'mem':>6} {'oracle':>7} {'cold_ms':>8} {'p50_ms':>7} "
              f"{'rss_mb':>7} {'spill_mb':>8} {'limiter':>13}  status"]
     bad = 0
     for x in q:
         oracle = "match" if x.status == "ok" and x.oracle_match else "MISMATCH" if x.status == "ok" else "-"
         status = "ok" if x.status == "ok" else f"{x.kind} @{x.memory_limit}"
         bad += oracle == "MISMATCH"
-        lines.append(f"{x.saved_query:36} {x.tier:5} {x.sf:>5g} {x.memory_limit:>6} {oracle:>7} {ms(x.cold_ms):>8} "
+        lines.append(f"{x.saved_query:36} {x.tier:8} {scale(x):>7} {x.memory_limit:>6} {oracle:>7} {ms(x.cold_ms):>8} "
                      f"{ms(x.warm_ms_p50):>7} {mb(x.peak_rss_bytes):>7} {mb(x.peak_spill_bytes):>8} "
                      f"{x.limiter:>13}  {status}")
     conc = [x for x in rows if x.record == "concurrency"]

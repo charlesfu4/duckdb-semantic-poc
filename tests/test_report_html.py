@@ -78,3 +78,15 @@ def test_mismatch_and_falsified_are_loud(tmp_path):
     tiers = load_tiers(tmp_path / "tiers.yml", "")
     bad = render(read_latest(tmp_path / "results"), tiers)
     assert "FALSIFIED" in bad
+
+
+def test_two_datasets_get_their_own_sections_and_scale_labels(tmp_path):
+    taxi = "  taxi_xs: {dataset: taxi, window: [2024-12, 2025-01], fleets: [yellow, green], runner: local, memory_limit: 4GB}\n"
+    (tmp_path / "tiers.yml").write_text(TIERS.replace("  m:  {", taxi + "  m:  {"))
+    _write(tmp_path, _ctx("20260102T000000Z-xs-abc1234", "xs", 0.1, "4GB", "local"), [_ok("fast", 5)])
+    _write(tmp_path, {**_ctx("20260103T000000Z-taxi_xs-abc1234", "taxi_xs", None, "4GB", "local"), "dataset": "taxi",
+                      "lake_rows": 7_245_917}, [_ok("fares", 40)])
+    html = render(read_latest(tmp_path / "results"), load_tiers(tmp_path / "tiers.yml", ""))
+    assert "<h2>TPC-DS · Verdict</h2>" in html and "<h2>NYC taxi · Verdict</h2>" in html
+    assert 'id="taxi-scale"' in html and "7.2M rows" in html and "SF0.1" in html
+    assert "7.2M rows, 2024-12 to 2025-01, yellow+green" in html

@@ -15,7 +15,9 @@ import duckdb
 class RunContext:
     run_id: str                               # f"{utc_ts}-{tier}-{git_sha[:7]}"
     tier: str
-    sf: float
+    dataset: str                              # datasets.DATASETS key
+    sf: float | None                          # TPC-DS only; None for taxi
+    lake_rows: int | None                     # raw rows the tier reads: store_sales for tpcds, all trips for taxi
     instance_type: str                        # "local" for runner=local
     memory_limit: str
     threads: int
@@ -130,15 +132,18 @@ _LATEST = """
 with r as (select * from read_json($glob, format='newline_delimited', union_by_name=true)),
 latest as (select tier, max(run_id) as run_id from r group by tier)
 select r.* from r join latest using (tier, run_id)"""
-_ABSENT = ["kind", "message", "oracle_match", "trap_rel_error", "trap_status", "cold_ms", "warm_ms_p50", "warm_ms_p95", "elapsed_ms",
+_ABSENT = ["dataset", "lake_rows", "kind", "message", "oracle_match", "trap_rel_error", "trap_status", "cold_ms", "warm_ms_p50", "warm_ms_p95", "elapsed_ms",
            "warm_cores", "peak_rss_bytes", "peak_spill_bytes", "readers", "reader_memory_limit", "completed", "errors",
            "lat_ms_p50", "lat_ms_p95", "qps", "limiter", "rows"]
 
 
 def read_latest(results_dir: Path, tier: str | None = None) -> list[SimpleNamespace]:
     """Every row of the latest run of each tier (or only `tier`), as attribute bags. Columns a run never wrote
-    (no failures, no concurrency phase) read as None. The one JSONL reader: cli.report and report_html share it."""
+    (no failures, no concurrency phase, a pre-taxi run's dataset) read as None, except dataset, which reads tpcds. The one JSONL reader: cli.report and report_html share it."""
     cur = duckdb.connect().execute(_LATEST + (" where r.tier = $tier" if tier else ""),
                                    {"glob": str(results_dir / "**/*.jsonl"), **({"tier": tier} if tier else {})})
     names = [d[0] for d in cur.description]
-    return [SimpleNamespace(**{**dict.fromkeys(_ABSENT), **dict(zip(names, r))}) for r in cur.fetchall()]
+    rows = [SimpleNamespace(**{**dict.fromkeys(_ABSENT), **dict(zip(names, r))}) for r in cur.fetchall()]
+    for x in rows:
+        x.dataset = x.dataset or "tpcds"          # runs recorded before taxi existed
+    return rows

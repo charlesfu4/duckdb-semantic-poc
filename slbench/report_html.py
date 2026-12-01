@@ -43,8 +43,17 @@ def fmt_bytes(v: float | None) -> str:
     return f"{v / 2**10:.0f} KiB" if v else "0"
 
 
-def fmt_sf(sf: float) -> str:
-    return f"SF{sf:g}"
+def scale_of(rows: list, tiers: dict, t: str) -> float:
+    """x on the scale curve: the TPC-DS scale factor, or a taxi tier's measured row count."""
+    return tiers[t].sf if tiers[t].sf is not None else next(x.lake_rows for x in rows if x.tier == t)
+
+
+def fmt_scale(rows: list, tiers: dict, t: str, long: bool = False) -> str:
+    tier = tiers[t]
+    if tier.sf is not None:
+        return f"SF{tier.sf:g}"
+    n = f"{scale_of(rows, tiers, t) / 1e6:.1f}M rows"
+    return f"{n}, {tier.window[0]} to {tier.window[1]}, {'+'.join(tier.fleets)}" if long else n
 
 
 def fmt_x(rel: float) -> str:
@@ -69,7 +78,7 @@ def primary_rows(rows: list, tier: str) -> list:
 
 def tiers_with_rows(rows: list, tiers: dict) -> list[str]:
     seen = {x.tier for x in rows}
-    return sorted((t for t in tiers if t in seen), key=lambda t: tiers[t].sf)
+    return sorted((t for t in tiers if t in seen), key=lambda t: scale_of(rows, tiers, t))
 
 
 def queries_of(rows: list) -> list[str]:
@@ -108,19 +117,19 @@ def verdict(rows: list, tiers: dict) -> tuple[str, str]:
     if first_bad is None:
         t = order[-1]
         b = (f"Every query stayed interactive (p50 at or under {fmt_ms(INTERACTIVE_MS)}) through the largest tier "
-             f"measured, {t} ({fmt_sf(tiers[t].sf)}, {_box(rows, t)}); DuckDB has not yet stopped being interactive on this hardware.")
+             f"measured, {t} ({fmt_scale(rows, tiers, t)}, {_box(rows, t)}); DuckDB has not yet stopped being interactive on this hardware.")
     else:
         t, slow, rs = first_bad
         worst = ", ".join(f"{x.saved_query} ({_outcome_text(x)})" for x in slow[:3])
         before = (f"Every query was interactive (p50 at or under {fmt_ms(INTERACTIVE_MS)}) through {last_ok} "
-                  f"({fmt_sf(tiers[last_ok].sf)}); " if last_ok else "")
-        b = (f"{before}at {t} ({fmt_sf(tiers[t].sf)}, {_box(rows, t)}) {len(slow)} of {len(rs)} queries are no longer "
+                  f"({fmt_scale(rows, tiers, last_ok)}); " if last_ok else "")
+        b = (f"{before}at {t} ({fmt_scale(rows, tiers, t)}, {_box(rows, t)}) {len(slow)} of {len(rs)} queries are no longer "
              f"interactive: {worst}{', and others' if len(slow) > 3 else ''}.")
         b = b[0].upper() + b[1:]
         top = order[-1]
         if top != t:
             tr = primary_rows(rows, top)
-            b += f" At the largest tier, {top} ({fmt_sf(tiers[top].sf)}), {sum(map(is_interactive, tr))} of {len(tr)} are still interactive."
+            b += f" At the largest tier, {top} ({fmt_scale(rows, tiers, top)}), {sum(map(is_interactive, tr))} of {len(tr)} are still interactive."
     return a, b
 
 
@@ -150,8 +159,8 @@ def table(head: list[str], body: list[list[str]], cls: str = "", caption: str = 
     return f'<div class="scroll"><table class="{cls}">{cap}<thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table></div>'
 
 
-def tier_head(tiers: dict, order: list[str]) -> list[str]:
-    return [f"{t} · {fmt_sf(tiers[t].sf)}" for t in order]
+def tier_head(rows: list, tiers: dict, order: list[str]) -> list[str]:
+    return [f"{t} · {fmt_scale(rows, tiers, t)}" for t in order]
 
 
 def matrix(rows: list, tiers: dict, order: list[str]) -> str:
@@ -163,7 +172,7 @@ def matrix(rows: list, tiers: dict, order: list[str]) -> str:
             x = prim[t].get(name)
             cells.append(badge("pending", "not run") if x is None else badge(cell_status(x)))
         body.append(cells)
-    return table(["saved query"] + tier_head(tiers, order), body, "matrix")
+    return table(["saved query"] + tier_head(rows, tiers, order), body, "matrix")
 
 
 def refusals(rows: list, tiers: dict, order: list[str]) -> str:
@@ -181,7 +190,7 @@ def refusals(rows: list, tiers: dict, order: list[str]) -> str:
             else:
                 cells.append(badge("ANSWERED", x.status.replace("_", " ")))
         body.append(cells)
-    return table(["query MetricFlow must refuse"] + tier_head(tiers, order), body)
+    return table(["query MetricFlow must refuse"] + tier_head(rows, tiers, order), body)
 
 
 def traps(rows: list, tiers: dict, order: list[str]) -> str:
@@ -200,7 +209,7 @@ def traps(rows: list, tiers: dict, order: list[str]) -> str:
             else:
                 cells.append("–" if x is None or x.trap_rel_error is None else f"<strong>{fmt_x(x.trap_rel_error)}</strong>")
         body.append(cells)
-    return table(["saved query"] + [f"#{h}" for h in tier_head(tiers, order)], body, "trap")
+    return table(["saved query"] + [f"#{h}" for h in tier_head(rows, tiers, order)], body, "trap")
 
 
 # ---- charts ---------------------------------------------------------------------------------------------------
@@ -310,12 +319,12 @@ def scale_curve(rows: list, tiers: dict, order: list[str]) -> str:
             if x is None:
                 continue
             if x.status == "ok":
-                pts.append({"x": tiers[t].sf, "y": max(x.warm_ms_p50, 0.1), "kind": "ok", "text": fmt_ms(x.warm_ms_p50) + " p50"})
+                pts.append({"x": scale_of(rows, tiers, t), "y": max(x.warm_ms_p50, 0.1), "kind": "ok", "text": fmt_ms(x.warm_ms_p50) + " p50"})
             else:
-                pts.append({"x": tiers[t].sf, "y": max(x.elapsed_ms or 0.1, 0.1), "kind": x.kind,
+                pts.append({"x": scale_of(rows, tiers, t), "y": max(x.elapsed_ms or 0.1, 0.1), "kind": x.kind,
                             "text": f"{x.kind} after {fmt_ms(x.elapsed_ms)}"})
         series.append({"name": n, "slot": i, "points": pts})
-    ticks = [(tiers[t].sf, f"{t}\n{fmt_sf(tiers[t].sf)}") for t in order]
+    ticks = [(scale_of(rows, tiers, t), f"{t}\n{fmt_scale(rows, tiers, t)}") for t in order]
     svg = line_chart("scale", series, ticks, True, True, lambda v: f"{v:g} ms" if v < 1000 else f"{v / 1000:,g} s",
                      "p50 latency", guide=(INTERACTIVE_MS, "1 s: interactive"))
     return svg + legend(series) + MARK_KEY
@@ -348,7 +357,7 @@ def squeeze(rows: list, tiers: dict, order: list[str]) -> str:
                 sub = f"RSS {fmt_bytes(x.peak_rss_bytes)} · spill {fmt_bytes(x.peak_spill_bytes)}" + (f" · {x.limiter}" if x.status == "ok" and x.limiter != "none" else "")
                 cells.append(f'{main}<div class="sub">{escape(sub)}</div>')
             body.append(cells)
-        out.append(f"<h3>{escape(t)} · {fmt_sf(tiers[t].sf)} · {escape(_box(rows, t))}</h3>"
+        out.append(f"<h3>{escape(t)} · {fmt_scale(rows, tiers, t)} · {escape(_box(rows, t))}</h3>"
                    + table(["saved query, p50 at each memory_limit"] + caps, body, "squeeze"))
     return "".join(out)
 
@@ -375,7 +384,7 @@ def concurrency(rows: list, tiers: dict, order: list[str]) -> str:
     cr = concurrency_rows(rows, tiers, order)
     if not cr:
         return "<p class=muted>No tier ran the multi-reader phase.</p>"
-    cts = sorted({r["tier"] for r in cr}, key=lambda t: tiers[t].sf)
+    cts = sorted({r["tier"] for r in cr}, key=lambda t: scale_of(rows, tiers, t))
     ns = sorted({r["n"] for r in cr})
     ticks = [(n, f"{n}\nreader{'s' * (n != 1)}") for n in ns]
 
@@ -416,15 +425,15 @@ def details(rows: list, tiers: dict, order: list[str]) -> str:
     for t in order:
         x = next(x for x in rows if x.tier == t)
         sweep = sorted({r.memory_limit for r in rows if r.record == "query" and r.tier == t}, key=parse_byte_size, reverse=True)
-        body.append([escape(t), fmt_sf(x.sf), f"<code>{escape(x.run_id)}</code>", f"<code class=nw>{escape(x.git_sha)}</code>",
+        body.append([escape(t), fmt_scale(rows, tiers, t, long=True), f"<code>{escape(x.run_id)}</code>", f"<code class=nw>{escape(x.git_sha)}</code>",
                      escape(x.instance_type), str(x.threads), escape(" / ".join(sweep)), f"DuckDB {escape(x.duckdb_version)}, MetricFlow {escape(x.metricflow_version)}",
                      f"{x.dbt_build_s:.1f} s", fmt_bytes(x.warehouse_bytes)])
     return table(["tier", "scale", "run_id", "git sha", "instance", "#threads", "memory_limit", "versions", "#dbt build", "#warehouse file"], body)
 
 
 def raw_rows(rows: list, tiers: dict) -> str:
-    q = sorted((x for x in rows if x.record == "query"), key=lambda x: (x.saved_query, tiers[x.tier].sf, -parse_byte_size(x.memory_limit)))
-    body = [[f"<code>{escape(x.saved_query)}</code>", escape(x.tier), fmt_sf(x.sf), escape(x.memory_limit), badge(cell_status(x)),
+    q = sorted((x for x in rows if x.record == "query"), key=lambda x: (x.saved_query, scale_of(rows, tiers, x.tier), -parse_byte_size(x.memory_limit)))
+    body = [[f"<code>{escape(x.saved_query)}</code>", escape(x.tier), fmt_scale(rows, tiers, x.tier), escape(x.memory_limit), badge(cell_status(x)),
              fmt_ms(x.cold_ms), fmt_ms(x.warm_ms_p50), fmt_ms(x.warm_ms_p95), fmt_bytes(x.peak_rss_bytes),
              fmt_bytes(x.peak_spill_bytes), escape(x.limiter or "–")] for x in q]
     return table(["saved query", "tier", "scale", "memory_limit", "result", "#cold", "#p50", "#p95", "#peak RSS", "#spill", "limiter"], body)
@@ -505,10 +514,12 @@ document.querySelectorAll('.chartbox').forEach(function(box){
 """
 
 
-def render(rows: list, tiers: dict) -> str:
-    """The whole page. `rows` is record.read_latest output, already the latest run per tier."""
-    if not rows:
-        return "<!doctype html><meta charset=utf-8><title>Semantic layer PoC report</title><p>No results yet.</p>"
+TITLES = {"tpcds": "TPC-DS", "taxi": "NYC taxi"}
+X_NAME = {"tpcds": "TPC-DS scale factor", "taxi": "raw trip rows"}
+
+
+def _sections(rows: list, tiers: dict, ds: str, prefix: bool) -> str:
+    """One dataset's sections. With several datasets on the page, each title and id carries the dataset."""
     order = tiers_with_rows(rows, tiers)
     pending = [t for t, v in tiers.items() if v.enabled and t not in order]
     a, b = verdict(rows, tiers)
@@ -524,7 +535,7 @@ def render(rows: list, tiers: dict) -> str:
          + "<h3>Trap errors: how wrong naive SQL is</h3><p class=muted>Relative error of the hand-written naive query against the oracle. Only saved queries with a trap appear.</p>"
          + traps(rows, tiers, order)),
         ("scale", "Scale curve",
-         "<p class=muted>Warm p50 against TPC-DS scale factor, log-log, at each tier's largest memory cap. Hover or use the arrow keys for every value at a tier.</p>"
+         f"<p class=muted>Warm p50 against {X_NAME[ds]}, log-log, at each tier's largest memory cap. Hover or use the arrow keys for every value at a tier.</p>"
          + scale_curve(rows, tiers, order)
          + f"<details><summary>Rows behind this chart</summary>{raw_rows(rows, tiers)}</details>"),
         ("squeeze", "Memory squeeze", squeeze(rows, tiers, order)),
@@ -532,9 +543,20 @@ def render(rows: list, tiers: dict) -> str:
         ("predictions", "Predictions", "<p class=muted>Every <code>expect:</code> entry in tiers.yml against what the run observed.</p>" + predictions(rows, tiers)),
         ("details", "Run details", details(rows, tiers, order)),
     ]
-    body = "".join(f'<section id="{i}"><h2>{escape(t)}</h2>{c}</section>' for i, t, c in sections)
+    return "".join(f'<section id="{ds + "-" if prefix else ""}{i}"><h2>{TITLES[ds] + " · " if prefix else ""}{escape(t)}</h2>{c}</section>'
+                   for i, t, c in sections)
+
+
+def render(rows: list, tiers: dict) -> str:
+    """The whole page. `rows` is record.read_latest output, already the latest run per tier."""
+    if not rows:
+        return "<!doctype html><meta charset=utf-8><title>Semantic layer PoC report</title><p>No results yet.</p>"
+    present = [ds for ds in TITLES if any(x.dataset == ds for x in rows)]
+    by_ds = {ds: ([x for x in rows if x.dataset == ds], {t: v for t, v in tiers.items() if v.dataset == ds}) for ds in present}
+    body = "".join(_sections(r, t, ds, len(present) > 1) for ds, (r, t) in by_ds.items())
+    run_ids = ", ".join(next(x.run_id for x in r if x.tier == t) for r, ts in by_ds.values() for t in tiers_with_rows(r, ts))
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Semantic layer PoC report</title><style>{CSS}</style></head><body><main>'
             f'<h1>Semantic layer on DuckDB: proof of concept</h1>'
-            f'<p class="lede">Latest run of each tier: {escape(", ".join(next(x.run_id for x in rows if x.tier == t) for t in order))}.</p>'
+            f'<p class="lede">Latest run of each tier: {escape(run_ids)}.</p>'
             f'{body}</main><script>{JS}</script></body></html>')
