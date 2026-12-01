@@ -210,6 +210,18 @@ make destroy               # pulls results, then removes everything
 
 Estimated cost so far: under $3 for all runs of s, m and l, from instance hours (about 15 h of r7gd, mostly spot; one l run fell back to on-demand). The taxi_s and taxi_m runs add under $0.15: about 25 minutes of r7gd instance time in total, priced at on-demand rates. This is an estimate, not the AWS bill. Idle cost is S3 storage only, a few cents per month.
 
+## Agent eval: does the semantic layer help a model?
+
+The third claim: a model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL. `eval/questions.yml` holds one question per saved query plus the two refusals. Each question runs 3 times per arm with the same model and a budget of 6 tool calls. Arm A gets the mart schemas and `run_sql`. Arm B gets the MetricFlow catalog and `query_metrics`. Scoring is mechanical: the last successful result must equal the oracle's rows (any column order or names), and a refusal question passes only on an explicit `CANNOT_ANSWER`.
+
+```bash
+ollama pull gpt-oss:20b && OLLAMA_CONTEXT_LENGTH=16384 ollama serve    # default backend, local, $0
+make bench TIER=xs     # builds the warehouse and refreshes the semantic manifest the eval reads
+make eval              # results/eval/<run_id>/attempts.jsonl and a summary table
+```
+
+Any OpenAI-compatible backend works: set `EVAL_BASE_URL`, `EVAL_MODEL`, `EVAL_API_KEY`, and `EVAL_CONTEXT` (the server's context length, used to flag truncation).
+
 ## Repo map
 
 | Path | What |
@@ -223,6 +235,7 @@ Estimated cost so far: under $3 for all runs of s, m and l, from instance hours 
 | `golden_sql_taxi/` | the golden SQL for the taxi suite |
 | `slbench/` | the harness: data generation, launching, measuring, reporting |
 | `infra/` | Terragrunt units (network, lake, runner); see [infra/README.md](infra/README.md) for diagrams |
+| `eval/` | plain-English questions for the agent eval; the code is `slbench/agent_eval.py` |
 | `results/` | raw JSONL results per run (git-ignored) |
 
 ## Not in scope

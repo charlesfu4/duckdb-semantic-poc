@@ -35,18 +35,22 @@ models:
         dimension: {type: time}
     metrics:
       - name: store_net_paid
+        description: Net amount paid on store sales lines.
         type: simple
         agg: sum
         expr: net_paid
       - name: store_net_profit
+        description: Net profit on store sales lines.
         type: simple
         agg: sum
         expr: net_profit
       - name: store_baskets                          # HARDSHIP many-to-many: a ticket spans many categories;
+        description: Distinct sales tickets (baskets) in store sales.
         type: simple                                 # per-category baskets sum to ~7x the total (measured SF0.1)
         agg: count_distinct
         expr: ticket_number
       - name: store_customers
+        description: Distinct customers with store sales.
         type: simple
         agg: count_distinct
         expr: customer_sk
@@ -61,6 +65,7 @@ models:
         dimension: {type: time}
     metrics:
       - name: store_net_paid_daily
+        description: Net amount paid on store sales, from the pre-aggregated daily table.
         type: simple
         agg: sum
         expr: net_paid
@@ -85,10 +90,12 @@ models:
         dimension: {type: time}
     metrics:
       - name: store_return_amt                       # returns booked in the period they happened
+        description: Amount refunded on store returns, dated by the return date.
         type: simple
         agg: sum
         expr: return_amt
       - name: store_return_amt_by_sale_date          # HARDSHIP time attribution: same column, other clock
+        description: Amount refunded on store returns, dated by the date of the original sale.
         type: simple
         agg: sum
         expr: return_amt
@@ -109,6 +116,7 @@ models:
         dimension: {type: time}
     metrics:
       - name: units_on_hand                          # HARDSHIP semi-additive: last snapshot in the period,
+        description: Inventory units on hand.
         type: simple                                 # summed across items/warehouses only
         agg: sum
         expr: quantity_on_hand
@@ -134,10 +142,12 @@ models:
         dimension: {type: time}
     metrics:
       - name: catalog_net_paid
+        description: Net amount paid on catalog sales lines.
         type: simple
         agg: sum
         expr: net_paid
       - name: catalog_net_paid_by_ship_date
+        description: Net amount paid on catalog sales lines, dated by ship date.
         type: simple
         agg: sum
         expr: net_paid
@@ -189,29 +199,35 @@ metrics:
   # HARDSHIP multi-fact / chasm trap: numerator and denominator come from different facts. MetricFlow
   # aggregates each fact to the requested grain first, then joins; a hand-written sales-join-returns does not.
   - name: store_return_rate
+    description: Store return amount as a share of store net paid.
     type: ratio
     numerator: store_return_amt
     denominator: store_net_paid
   - name: store_return_rate_cohort
+    description: Store return amount (dated by original sale) as a share of store net paid.
     type: ratio
     numerator: store_return_amt_by_sale_date
     denominator: store_net_paid
   # Ratio of sums, never average of per-row ratios.
   - name: store_margin
+    description: Store net profit as a share of store net paid.
     type: ratio
     numerator: store_net_profit
     denominator: store_net_paid
   - name: store_net_paid_ytd
+    description: Year-to-date store net paid, from store sales lines.
     type: cumulative
     input_metric: store_net_paid
     grain_to_date: year
     period_agg: last                                 # month grain reports the YTD at month-end
   - name: store_net_paid_ytd_rollup                 # same answer as store_net_paid_ytd, from the daily rollup
+    description: Year-to-date store net paid, from the pre-aggregated daily table.
     type: cumulative
     input_metric: store_net_paid_daily
     grain_to_date: year
     period_agg: last                                 # month grain reports the YTD at month-end
   - name: total_net_paid                             # cross-channel: two facts, two agg_time_dimensions
+    description: Store net paid plus catalog net paid.
     type: derived
     expr: store_net_paid + catalog_net_paid
     input_metrics:

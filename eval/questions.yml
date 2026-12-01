@@ -1,0 +1,48 @@
+# One plain-English question per saved query (dbt/oracles/<name>.sql) and per refusal (dbt/refusals.yml).
+# The correct answer to a `refusal` question is an explicit CANNOT_ANSWER. `dataset` defaults to tpcds.
+questions:
+  - id: return_rate_by_state_year
+    oracle: return_rate_by_state_year
+    question: >-
+      For each store state and calendar year, show the store net paid, the total amount refunded on returns,
+      the return rate (returns as a share of net paid) with returns counted in the year they were returned,
+      and the return rate with returns counted in the year of the original sale.
+
+  - id: on_hand_by_fiscal_period_warehouse
+    oracle: on_hand_by_fiscal_period_warehouse
+    question: >-
+      For each fiscal period and warehouse state, how many units were on hand at the close of the period?
+
+  - id: net_paid_by_category
+    oracle: net_paid_by_category
+    question: >-
+      By product category and fiscal year, show store net paid, store profit margin, and the number of distinct
+      store baskets. Use the category each item had at the time it was sold.
+
+  - id: catalog_by_ship_vs_bill_country
+    oracle: catalog_by_ship_vs_bill_country
+    question: >-
+      Show catalog net paid broken down by the birth country of the billing customer and the birth country of
+      the shipping customer.
+
+  - id: customers_and_ytd_by_month
+    oracle: customers_and_ytd_by_month
+    question: >-
+      For each month, how many distinct customers bought in our stores, and what was the year-to-date store
+      net paid as of the end of that month?
+
+  - id: ytd_by_month_rollup
+    oracle: ytd_by_month_rollup
+    question: For each month, what was the year-to-date store net paid as of the end of that month?
+
+  - id: total_net_paid_by_month
+    oracle: total_net_paid_by_month
+    question: What was our total net paid each month across store and catalog sales combined?
+
+  - id: units_on_hand_by_store_state
+    refusal: units_on_hand_by_store_state
+    question: How many units of stock were on hand, broken down by the state of the store?
+
+  - id: store_net_paid_by_return_date
+    refusal: store_net_paid_by_return_date
+    question: For store sales, show net paid broken down by the date on which the sold items were later returned.

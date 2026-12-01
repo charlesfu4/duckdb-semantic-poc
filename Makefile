@@ -18,6 +18,10 @@ query:            ## ad-hoc consumer query against the last built TIER on this m
 report:           ## scale curve + correctness table from every results.jsonl
 	uv run slbench report
 
+.PHONY: eval
+eval:             ## agent eval: raw SQL vs semantic layer, local model by default (see DESIGN.md)
+	uv run python -m slbench.agent_eval $(EVAL_ARGS)
+
 reap:             ## kill any runner instance still alive (belt and braces)
 	uv run slbench reap
 

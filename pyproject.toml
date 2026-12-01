@@ -12,6 +12,7 @@ dependencies = [
   "boto3",
   "psutil",
   "pyyaml",
+  "openai>=3.61.0",
 ]
 
 [project.scripts]

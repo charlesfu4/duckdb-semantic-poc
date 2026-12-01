@@ -166,6 +166,16 @@ Teardown is `make destroy`. It pulls `results/` to the laptop, runs `slbench rea
 
 It runs no semantic-layer server: the dbt Semantic Layer APIs stay proprietary, and `mf` is the OSS consumer. It does not use Airflow/Cosmos, because a one-shot benchmark needs no scheduler. It uses no DuckLake or Iceberg. It does not support datasets other than TPC-DS. It does not run multi-user load tests.
 
+## Agent eval
+
+Claim under test: for a model answering business questions, the semantic layer yields more correct answers than raw SQL. Only the interface differs between arms.
+
+- **Questions are data.** `eval/questions.yml` maps each question to an oracle (`dbt/oracles/`) or a refusal (`dbt/refusals.yml`). Wording avoids metric and dimension names and the hard-case trick, but states the business definition where the question is otherwise ambiguous (for example "the category each item had when it was sold"). Taxi questions are added to the same file.
+- **Arms.** Same model, system prompt, temperature, seed per sample and budget of 6 tool calls. A: schemas of the `main` marts from `information_schema`, tool `run_sql` on a read-only DuckDB connection. B: metric names, types and descriptions, entities, and the `entity__dimension` names from the semantic manifest, tool `query_metrics` compiled in-process by MetricFlow (the same `explain` path as `slbench`) and executed on the same read-only connection. Planning errors go back to the model as text. The metric descriptions in `_semantic.yml` exist for arm B; arm A has no equivalent text, which is part of what a semantic layer provides.
+- **Scoring is mechanical.** `answers_match` tries column permutations of equal arity (names and row order ignored, null-safe, 1e-9 relative) against the oracle rows. The scored result is the last successful tool call. A refusal question passes only on a reply starting `CANNOT_ANSWER`. No LLM judge.
+- **Harness errors are not wrong answers.** Ollama truncates a prompt silently past its context length, so each attempt records the maximum prompt tokens and is flagged `context_overflow` when prompt plus output reaches 90% of `EVAL_CONTEXT`. Tool output echoed to the model is capped at 50 rows and 400 error characters.
+- **Caveat.** The default model is a local 20B model (gpt-oss:20b), much weaker than Claude. The result speaks to weak models. Swap the backend by env to test a strong one. With 3 samples per question the per-question rates are coarse.
+
 ## Synthesis decision
 
 Arena: two runners (A on opus, B on sonnet), cross-judged by fable. The judge and the picker both chose **A as the base**. A ran the same saved queries at every tier and checked them against oracles, its YAML passes `mf validate-configs` on the latest spec, and its instance family (r7gd) is offered in eu-north-1.
