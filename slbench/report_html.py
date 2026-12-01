@@ -186,7 +186,8 @@ def refusals(rows: list, tiers: dict, order: list[str]) -> str:
 
 def traps(rows: list, tiers: dict, order: list[str]) -> str:
     prim = {t: {x.saved_query: x for x in primary_rows(rows, t)} for t in order}
-    names = [n for n in queries_of(rows) if any(prim[t].get(n) and prim[t][n].trap_rel_error is not None for t in order)]
+    names = [n for n in queries_of(rows)
+             if any(prim[t].get(n) and (prim[t][n].trap_rel_error is not None or prim[t][n].trap_status) for t in order)]
     if not names:
         return "<p class=muted>No saved query has a trap SQL recorded.</p>"
     body = []
@@ -194,7 +195,10 @@ def traps(rows: list, tiers: dict, order: list[str]) -> str:
         cells = [f"<code>{escape(n)}</code>"]
         for t in order:
             x = prim[t].get(n)
-            cells.append("–" if x is None or x.trap_rel_error is None else f"<strong>{fmt_x(x.trap_rel_error)}</strong>")
+            if x is not None and x.trap_status == "timeout":
+                cells.append(badge("timeout", "did not finish in 5 min"))
+            else:
+                cells.append("–" if x is None or x.trap_rel_error is None else f"<strong>{fmt_x(x.trap_rel_error)}</strong>")
         body.append(cells)
     return table(["saved query"] + [f"#{h}" for h in tier_head(tiers, order)], body, "trap")
 

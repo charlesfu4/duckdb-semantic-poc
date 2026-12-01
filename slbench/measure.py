@@ -21,6 +21,7 @@ from slbench.tiers import parse_byte_size
 
 REL_TOL = 1e-9
 SAMPLE_S = 0.1
+TRAP_TIMEOUT_S = 300
 
 
 def _is_metric(name: str) -> bool:
@@ -111,22 +112,31 @@ def _child(conn, q: SuiteQuery, warehouse: str, memory_limit: str, threads: int 
             con.execute(q.sql).fetchall()
             warm.append((time.perf_counter() - t0) * 1000)
         warm_cores = (time.process_time() - cpu0) / (time.perf_counter() - wall0)
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-        conn.send(("warm_done", rss))
+        conn.send(("warm_done", _own_peak_rss()))
         oracle = _fetch(con, q.oracle_sql)
-        trap_err = None
-        if q.trap_sql:
-            try:
-                trap_err = _trap_rel_error(oracle, _fetch(con, q.trap_sql))
-            except duckdb.Error:
-                pass
         qs = statistics.quantiles(warm, n=20, method="inclusive") if len(warm) > 1 else warm * 19
         conn.send(("ok", dict(rows=len(rows), result_sha256=result_digest(cols, rows),
-                              oracle_match=rows_match((cols, rows), oracle), trap_rel_error=trap_err,
+                              oracle_match=rows_match((cols, rows), oracle), trap_rel_error=None, trap_status=None,
                               cold_ms=cold_ms, warm_ms_p50=statistics.median(warm), warm_ms_p95=qs[18],
                               warm_cores=warm_cores)))
     except Exception as e:  # noqa: BLE001
         conn.send(("failed", (_failure_kind(e), f"{type(e).__name__}: {e}"[:500])))
+        return
+    if q.trap_sql:
+        try:
+            conn.send(("trap", ("ok", _trap_rel_error(oracle, _fetch(con, q.trap_sql)))))
+        except duckdb.Error:
+            conn.send(("trap", ("error", None)))
+
+
+def _own_peak_rss() -> int:
+    """This process's peak RSS. Linux keeps ru_maxrss across exec, so a spawned child would report its parent's
+    peak; VmHWM belongs to the process's own address space."""
+    try:
+        hwm = next(l for l in Path("/proc/self/status").read_text().splitlines() if l.startswith("VmHWM:"))
+        return int(hwm.split()[1]) * 1024
+    except OSError:
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
 def _dir_bytes(d: Path) -> int:
@@ -134,11 +144,12 @@ def _dir_bytes(d: Path) -> int:
 
 
 def measure(q: SuiteQuery, warehouse: Path, memory_limit: str, threads: int | None,
-            timeout_s: int, warm_repeats: int) -> Outcome:
+            timeout_s: int, warm_repeats: int, trap_timeout_s: int = TRAP_TIMEOUT_S) -> Outcome:
     """Run in a child process so an OOM kill or a hang becomes Failed, not a dead harness.
 
-    Order: fresh process -> cold run -> warm_repeats runs -> oracle run -> optional trap run -> compare.
-    Oracle and trap runs are not timed. (Dropping the OS page cache before the cold run is EC2-only, root.)
+    Order: fresh process -> cold run -> warm_repeats runs -> oracle run -> compare -> optional trap run.
+    Oracle and trap runs are not timed. timeout_s bounds everything up to the oracle; the trap gets its own
+    trap_timeout_s, because naive SQL can be quadratic and must not turn a fast query into a timeout. (Dropping the OS page cache before the cold run is EC2-only, root.)
     RSS and spill peaks are parent-sampled every 100 ms and frozen when the warm runs end, so they describe
     the query, not the oracle.
     """
@@ -174,6 +185,9 @@ def measure(q: SuiteQuery, warehouse: Path, memory_limit: str, threads: int | No
         if msg is not None and msg[0] in ("ok", "failed", "died", "timeout"):
             break
     elapsed_ms = (time.perf_counter() - t0) * 1000
+    if msg[0] == "ok" and q.trap_sql:
+        trap = parent.recv() if parent.poll(trap_timeout_s) else ("trap", ("timeout", None))
+        msg[1]["trap_status"], msg[1]["trap_rel_error"] = trap[1]
     if proc.is_alive():
         proc.kill()
     proc.join()

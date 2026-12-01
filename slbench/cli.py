@@ -19,12 +19,13 @@ from slbench import aws, launch
 from slbench.lake import ensure_tpcds
 from slbench.measure import measure, measure_readers
 from slbench.publish import NEXT, clear_next, publish
-from slbench.record import Concurrent, Failed, Ok, QueryResult, RunContext, append, append_refusal, classify_limiter, read_latest
-from slbench.suite import SuiteError, check_refusals, load_suite, release_warehouse
+from slbench.record import Concurrent, Failed, Ok, Outcome, QueryResult, RunContext, append, append_refusal, classify_limiter, read_latest
+from slbench.suite import SuiteError, SuiteQuery, check_refusals, load_suite, release_warehouse
 from slbench.tiers import Ec2Runner, load_tiers
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
+READER_MAX_P50_MS = 60_000
 
 
 def _git_sha() -> str:
@@ -99,15 +100,27 @@ def run(tier_name: str, update_golden: bool = False) -> int:
         bad += r.outcome != "refused_as_expected"
     for memory_limit in tier.memory_limits:
         mctx = dataclasses.replace(ctx, memory_limit=memory_limit)
+        swept: dict[str, Outcome] = {}
         for q in suite:
-            o = measure(q, warehouse, memory_limit, tier.threads, tier.query_timeout_s, tier.warm_repeats)
+            o = swept[q.name] = measure(q, warehouse, memory_limit, tier.threads, tier.query_timeout_s,
+                                        tier.warm_repeats)
             append(QueryResult(mctx, q.name, q.sql_sha256, q.compile_ms, o, classify_limiter(o, threads)),
                    str(RESULTS))
             bad += (isinstance(o, Ok) and not o.oracle_match) or (isinstance(o, Failed) and o.kind == "error")
         if tier.readers != (1,) and memory_limit == tier.memory_limits[0]:   # readers at the first cap only: bounds run time
-            bad += _run_readers(tier, suite, warehouse, mctx, threads)
+            bad += _run_readers(tier, _interactive(suite, swept), warehouse, mctx, threads)
     print(f"run_id={run_id} dbt_build_s={dbt_build_s:.1f} failures={bad}")
     return report(tier=tier_name) or int(bad > 0)
+
+
+def _interactive(suite: list[SuiteQuery], swept: dict[str, Outcome]) -> list[SuiteQuery]:
+    """The readers' suite: queries that were ok alone at this cap within READER_MAX_P50_MS. One query that takes
+    minutes alone would hold every reader past the shared deadline and void the other queries' numbers."""
+    keep = [q for q in suite if isinstance(o := swept[q.name], Ok) and o.warm_ms_p50 <= READER_MAX_P50_MS]
+    left_out = [q.name for q in suite if q not in keep]
+    if left_out:
+        print(f"readers: left out (failed alone or p50 over {READER_MAX_P50_MS / 1000:g} s): {', '.join(left_out)}")
+    return keep
 
 
 def _run_readers(tier, suite, warehouse: Path, ctx: RunContext, threads: int) -> int:

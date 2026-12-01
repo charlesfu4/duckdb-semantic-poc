@@ -32,6 +32,7 @@ class Ok:
     result_sha256: str                        # over sorted rows, numerics rounded to 6 significant digits
     oracle_match: bool                        # the correctness claim; a False here fails the run
     trap_rel_error: float | None              # |trap - oracle| / |oracle| on the first metric, if a trap exists
+    trap_status: Literal["ok", "timeout", "error"] | None  # None = no trap; timeout = over TRAP_TIMEOUT_S
     cold_ms: float                            # first execution in a fresh process after dropping the page cache
     warm_ms_p50: float
     warm_ms_p95: float
@@ -129,7 +130,7 @@ _LATEST = """
 with r as (select * from read_json($glob, format='newline_delimited', union_by_name=true)),
 latest as (select tier, max(run_id) as run_id from r group by tier)
 select r.* from r join latest using (tier, run_id)"""
-_ABSENT = ["kind", "message", "oracle_match", "trap_rel_error", "cold_ms", "warm_ms_p50", "warm_ms_p95", "elapsed_ms",
+_ABSENT = ["kind", "message", "oracle_match", "trap_rel_error", "trap_status", "cold_ms", "warm_ms_p50", "warm_ms_p95", "elapsed_ms",
            "warm_cores", "peak_rss_bytes", "peak_spill_bytes", "readers", "reader_memory_limit", "completed", "errors",
            "lat_ms_p50", "lat_ms_p95", "qps", "limiter", "rows"]
 

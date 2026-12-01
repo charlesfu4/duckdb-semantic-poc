@@ -45,6 +45,15 @@ def test_ok_and_timeout_and_oom(tmp_path):
     assert isinstance(m, Failed) and m.kind == "oom"
 
 
+def test_a_slow_trap_never_fails_the_query(tmp_path):
+    w = _db(tmp_path)
+    q = SuiteQuery("t", "select 1 as a", "h", 0.0, "select 1 as a",
+                   "select sum(hash(x.range + y.range)) as a from range(3000000000) x, range(1000) y")
+    o = measure(q, w, "1GB", 1, 60, 1, trap_timeout_s=1)
+    assert isinstance(o, Ok) and o.oracle_match
+    assert o.trap_status == "timeout" and o.trap_rel_error is None
+
+
 def test_kernel_kill_is_oom(tmp_path):
     w = _db(tmp_path)
     out = []
@@ -63,7 +72,7 @@ def test_kernel_kill_is_oom(tmp_path):
 
 
 def test_classify_limiter():
-    ok = dict(rows=1, result_sha256="", oracle_match=True, trap_rel_error=None, cold_ms=100.0, warm_ms_p50=100.0,
+    ok = dict(rows=1, result_sha256="", oracle_match=True, trap_rel_error=None, trap_status=None, cold_ms=100.0, warm_ms_p50=100.0,
               warm_ms_p95=100.0, peak_rss_bytes=1, peak_spill_bytes=0, warm_cores=4.0)
     assert classify_limiter(Ok(**ok), 4) == "cpu"
     assert classify_limiter(Ok(**{**ok, "warm_cores": 1.0}), 4) == "single_thread"
@@ -158,3 +167,13 @@ def test_tier_readers_default_and_validation(tmp_path):
     assert tiers(", readers: [1, 4]").readers == (1, 4)
     with pytest.raises(ValueError):
         tiers(", readers: [0]")
+
+
+def test_readers_only_run_queries_that_were_interactive_alone():
+    from slbench.cli import READER_MAX_P50_MS, _interactive
+    fast, slow, dead = (SuiteQuery(n, "select 1", "h", 0.0, "select 1", None) for n in ("fast", "slow", "dead"))
+    ok = dict(rows=1, result_sha256="", oracle_match=True, trap_rel_error=None, trap_status=None, cold_ms=1.0,
+              warm_ms_p95=1.0, peak_rss_bytes=1, peak_spill_bytes=0, warm_cores=1.0)
+    swept = {"fast": Ok(warm_ms_p50=5.0, **ok), "slow": Ok(warm_ms_p50=READER_MAX_P50_MS + 1, **ok),
+             "dead": Failed("timeout", "", 1.0, 1, 0)}
+    assert [q.name for q in _interactive([fast, slow, dead], swept)] == ["fast"]
