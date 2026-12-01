@@ -266,7 +266,7 @@ Before tiers m and l (orchestrator):
 
 TPC-DS is clean, synthetic, and one fixed schema. The taxi suite runs the same two claims on NYC TLC trip records (yellow, green, fhvhv), which have schema drift, three money vocabularies, and dirty rows. Tier names stay unique across datasets, so run ids, "latest run per tier" and the results layout are unchanged. `slbench/datasets.py` is the registry (dbt project, golden dir, lake path, ensure function, dbt vars); a tier names its `dataset` and takes that dataset's own keys (`sf`, or `window` plus `fleets`).
 
-**Tiers** (measured rows, not estimates). `taxi_xs`: 2024-12..2025-01, yellow+green, 7,245,917 trips, laptop. `taxi_s`: same window, +fhvhv, 48,720,434 trips, r7gd.large. `taxi_m`: 2024-07..2025-06, all three, 285,145,800 trips (6.6 GB of Parquet), r7gd.xlarge with a memory sweep. `taxi_s` and `taxi_m` are defined, `enabled: false`, and not yet run. Both windows cross 2025-01, where `cbd_congestion_fee` first appears.
+**Tiers** (measured rows, not estimates). `taxi_xs`: 2024-12..2025-01, yellow+green, 7,245,917 trips, laptop. `taxi_s`: same window, +fhvhv, 48,720,434 trips, r7gd.large. `taxi_m`: 2024-07..2025-06, all three, 285,145,800 trips (6.6 GB of Parquet), r7gd.xlarge with a memory sweep. `taxi_s` and `taxi_m` ran on EC2 in Phase 3. They stay `enabled: false`, so `make bench-all` skips them and `make bench TIER=taxi_m` runs one. Both windows cross 2025-01, where `cbd_congestion_fee` first appears.
 
 **Data-quality contract.** One definition, encoded twice and independently: in staging (`stg_trips`) and in each oracle.
 
@@ -297,7 +297,10 @@ TPC-DS is clean, synthetic, and one fixed schema. The taxi suite runs the same t
 
 **Measured at taxi_xs (laptop, 4 GB, 4 threads).** All 7 oracles match; both refusals refused. Warm p50 is 1 to 106 ms; the slowest are `fare_per_mile_by_pickup_borough` (106 ms) and `median_trip_minutes_by_borough_hour` (98 ms). `dbt build` takes about 4 s. Trap errors against the oracle: `fare_per_mile` +6,002%, `cbd_fee` +97%, `fare_and_trips` +43%, `card_tip_rate` +30%, `airport_trips` +22%, `median_trip_minutes` +0.9%. The median trap is small because zone medians are close together; it is not zero.
 
-**Open before the EC2 tiers.** The read-only measuring processes open the warehouse without an S3 secret, and the raw views point at `s3://` on EC2, so the oracle query would fail there. `measure._connect` needs the credential-chain secret for taxi tiers. This was not run (laptop only).
+**Phase 3 (EC2 runs of taxi_s and taxi_m).** Deviations, each found before or during the live runs. The measured results are README findings 8 to 15.
+
+5. **The measuring processes open an S3 secret** (3c3f2b0). On EC2 the raw views of deviation 1 point at `s3://`. dbt reads them through the instance role, but the read-only measuring processes opened the warehouse with no S3 access, so every oracle and trap would fail. `measure._connect` now checks for a non-internal view whose SQL names `s3://`, then loads `httpfs` and creates a `credential_chain` secret in `eu-north-1`. TPC-DS warehouses have no such view and connect as before. A test covers the S3 branch of `ensure_taxi`.
+6. **The Makefile runs Terragrunt non-interactively, and every target is `.PHONY`** (3111217, a1c86fc). `terragrunt run --all` asks for confirmation before it applies or destroys across units, and a shell with no terminal cannot answer, so `make infra` and `make destroy` pass `--non-interactive`. The `infra/` directory has the same name as the `infra` target, so `make infra` printed "up to date" and ran nothing until the targets were declared `.PHONY`.
 
 ## Open questions and risks
 
