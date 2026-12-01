@@ -102,7 +102,7 @@ def verdict(rows: list, tiers: dict) -> tuple[str, str]:
     good = matched == len(ok) and held == len(ref)
     a = (f"The semantic layer gave correct answers at every tier measured ({names}): {matched} of {len(ok)} "
          f"answered query runs matched their hand-written oracle, and {held} of {len(ref)} refusal checks held")
-    a += "." if not unanswered else f"; {unanswered} further run{'s' * (unanswered != 1)} produced no answer (oom, timeout or error) and have no oracle result."
+    a += "." if not unanswered else f"; {unanswered} further run{'s' * (unanswered != 1)} produced no answer (oom, timeout or error), so {'they have' if unanswered != 1 else 'it has'} no oracle result."
     if not good:
         a = a.replace("gave correct answers at every tier", "did NOT give correct answers at every tier")
 

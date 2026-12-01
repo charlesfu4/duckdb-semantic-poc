@@ -177,7 +177,7 @@ Grafted from B:
 1. **Refusal rows.** `refusals.yml` lists queries MetricFlow must reject. One example is `units_on_hand` grouped by `store__state`, because inventory has no store entity. Each one is recorded as `refused_as_expected` or as a failure. This proves the fan-out protection works instead of assuming it.
 2. **Predictions as data, and a limiter per result.** Each tier gets `expect:` entries in `tiers.yml`. Every `QueryResult` carries a `limiter` (cpu / io / spill / single_thread / none), classified by a pure function. The report lists which predictions a run proved false.
 3. **`tiers.yml` instead of `tiers.toml`.** Terragrunt reads the same file with `yamldecode`. Terraform has no TOML decoder, so a TOML file would mean a second, hand-synced list of instance types.
-4. **A real-data probe, not a tier.** NYC TLC HVFHV runs as an optional probe on tier `l`. It adds role-playing pickup/dropoff zones, schema drift absorbed by `union_by_name`, and dirty timestamps. It is designed, but not built in the first implementation unit.
+4. **A real-data probe, not a tier.** NYC TLC HVFHV runs as an optional probe on tier `l`. It adds role-playing pickup/dropoff zones, schema drift absorbed by `union_by_name`, and dirty timestamps. It is designed, but not built in the first implementation unit. *Superseded 2026-12-01: NYC TLC became its own dataset with tiers taxi_xs/s/m (see the taxi section).*
 5. **A weighted many-to-many bridge** is noted as a follow-up. TPC-DS covers many-to-many only through count-distinct baskets.
 
 Rejected from B:
@@ -222,7 +222,7 @@ Implementation unit 1 (local `xs` tier). Deviations from the text above, each fo
 
 Owner decisions, 2026-11-30 (the user answered the open questions):
 
-9. **Synthetic data is enough for this stage.** The NYC TLC real-data probe is out of scope.
+9. **Synthetic data is enough for this stage.** The NYC TLC real-data probe is out of scope. *Reversed 2026-12-01: the owner asked for real-world validation, so NYC TLC runs as a second dataset (taxi section).*
 10. **SCD2 counts the category the sale row recorded,** not the category as of the sale date. The `item` entity is the version surrogate `item_sk` on every fact. `dim_item_history` (natural key + `validity_params`) is deleted and replaced by `dim_item`. Saved query `net_paid_by_category_asof` is renamed `net_paid_by_category`, with a new oracle and golden file. The hardship is still shown: `traps/net_paid_by_category.sql` joins on the natural key `i_item_id` and inflates net paid by +99.9% at SF0.1, because there are about 2 versions per key.
 11. **The workload is many readers and one writer.** This fits DuckDB: one `dbt build` writes, and any number of `read_only` connections read. The "concurrency out of scope" line under *Where DuckDB is expected to break* no longer holds; the next unit measures it (see *Open questions*).
 
@@ -304,7 +304,6 @@ TPC-DS is clean, synthetic, and one fixed schema. The taxi suite runs the same t
 
 ## Open questions and risks
 
-- Is synthetic TPC-DS acceptable as evidence for your stakeholders, or do they need one real dataset? If so, add NYC TLC HVFHV as a fixed-size *probe* on tier l, not as a tier.
 - `dsdgen` memory at SF1000 is unmeasured. If it fails on the 8xlarge, should `break` drop to SF600 or use the TPC kit's parallel `dsdgen`, which needs a TPC licence click-through?
 - Should SCD2 default to *as-of sale* (current design) or *as-recorded* (surrogate key)? They differ by ~1.7% on Books at SF0.1. That is a business definition, not a technical one.
 - The `non_additive_dimension` window takes the latest snapshot across all warehouses in the period, matching the oracle. If a warehouse misses the last snapshot, its stock reads as zero. Add `group_by: [warehouse]` (latest per warehouse) instead?
