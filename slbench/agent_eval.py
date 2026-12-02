@@ -32,6 +32,7 @@ from slbench.tiers import LOCAL_LAKE_ROOT
 
 Table = tuple[list[str], list[tuple]]          # (column names, rows)
 REL_TOL = 1e-9
+ROUNDED_REL_TOL = 0.01                         # an answer rounded to d places passes within half a unit there and 1%
 SHOW_ROWS = 50                                 # rows echoed back to the model; scoring uses all of them
 QUERY_TIMEOUT_S = 120
 ERROR_CHARS = 400                              # error text echoed back to the model
@@ -105,8 +106,18 @@ def _norm(v):
     return v.isoformat() if isinstance(v, (dt.date, dt.datetime)) else str(v)
 
 
+def _places(x: float) -> int | None:
+    """Decimal places x was rounded to (0-6), or None when it carries more."""
+    return next((d for d in range(7) if math.isclose(round(x, d), x, rel_tol=REL_TOL, abs_tol=REL_TOL)), None)
+
+
 def _num_eq(a: float, b: float) -> bool:
-    return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=REL_TOL)
+    """a is the answer, b the oracle. A rounded answer is not wrong, but rounding away the value is: 0.49 passes for
+    0.4858, 0.01 fails for 0.0132."""
+    if math.isclose(a, b, rel_tol=REL_TOL, abs_tol=REL_TOL):
+        return True
+    d = _places(a)
+    return d is not None and abs(a - b) <= 0.5 * 10 ** -d + REL_TOL and abs(a - b) <= ROUNDED_REL_TOL * abs(b)
 
 
 def _cell_eq(a, b) -> bool:
@@ -207,17 +218,35 @@ def catalog_text(manifest) -> str:
     return "\n".join(lines)
 
 
+def _as_list(v) -> list:
+    return [x for x in ([v] if isinstance(v, str) else v or []) if not isinstance(x, str) or x.strip()]   # where=""
+
+
+def _order_name(x) -> str:
+    """MetricFlow wants `name` or `-name`. Models also send {name: "DESC"}, [name, "DESC"] and
+    {"metric": name, "direction": "desc"}; anything else is a tool error the model can read."""
+    if isinstance(x, dict) and len(x) == 1:
+        x = next(iter(x.items()))
+    elif isinstance(x, dict):
+        x = (x.get("metric") or x.get("name") or x.get("group_by"), x.get("direction") or x.get("order", "asc"))
+    if isinstance(x, (list, tuple)) and len(x) == 2 and all(isinstance(v, str) for v in x):
+        x = ("-" if x[1].strip().lower() == "desc" else "") + x[0]
+    if not isinstance(x, str):
+        raise ToolError(f"order_by items are names, or -name for descending; got {json.dumps(x)[:80]}")
+    return x
+
+
 def sl_arm(con: duckdb.DuckDBPyConnection, ds: Dataset) -> Arm:
     from metricflow.engine.metricflow_engine import MetricFlowQueryRequest
     from slbench.suite import _config
     cfg = _config(ds.dbt_dir)
 
     def run(args: dict) -> tuple[str, Table]:
-        as_list = lambda v: [x for x in ([v] if isinstance(v, str) else v or []) if x.strip()]   # models send where=""
+        order_by = [_order_name(x) for x in _as_list(args.get("order_by"))]
         try:
             req = MetricFlowQueryRequest.create(
-                metric_names=as_list(args.get("metrics")), group_by_names=as_list(args.get("group_by")),
-                where_constraints=as_list(args.get("where")) or None, order_by_names=as_list(args.get("order_by")) or None)
+                metric_names=_as_list(args.get("metrics")), group_by_names=_as_list(args.get("group_by")),
+                where_constraints=_as_list(args.get("where")) or None, order_by_names=order_by or None)
             sql = cfg.mf.explain(req).sql_statement.without_descriptions.sql
         except Exception as e:  # noqa: BLE001 - any planning error is MetricFlow refusing; the model sees it
             raise ToolError(re.sub(r"\n\s*\n", "\n", str(e)).strip()[:ERROR_CHARS]) from e
@@ -316,6 +345,26 @@ def summarize(rows: list[dict], questions: list[str]) -> str:
     return "\n".join(out)
 
 
+def rescore(run_dir: Path, qs: list[Question], oracles: dict[str, Table], arms: dict[str, Arm]) -> int:
+    """Score a finished run again after a scorer fix. The answer is still the attempt's last successful request,
+    re-executed on the same warehouse; a call that failed in the run stays failed, since the model never saw it work."""
+    by_id = {q.id: q for q in qs}
+    rows = [json.loads(line) for line in (run_dir / "attempts.jsonl").open()]
+    with (run_dir / "rescored.jsonl").open("w") as f:
+        for r in rows:
+            q, req = by_id[r["question"]], r["final_request"]
+            table = arms[r["arm"]].run(req)[1] if req else None
+            correct, why = score(q, r["final_text"], table, oracles.get(q.id))
+            if correct != r["correct"]:
+                print(f"{r['arm']:<15} {q.id:<36} s{r['sample']} {'FAIL->PASS' if correct else 'PASS->FAIL'}  "
+                      f"{r['failure_reason'] or why}")
+            r.update(correct=correct, failure_reason=why)
+            f.write(json.dumps(r, default=str) + "\n")
+    print(f"\nrescored {run_dir.name}\n")
+    print(summarize(rows, [q for q in dict.fromkeys(r["question"] for r in rows)]))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="tpcds")
@@ -323,13 +372,11 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", help="question ids to run")
     ap.add_argument("--samples", type=int, default=int(os.environ.get("EVAL_SAMPLES", "3")))
     ap.add_argument("--budget", type=int, default=int(os.environ.get("EVAL_MAX_TOOL_CALLS", "6")))
+    ap.add_argument("--rescore", type=Path, help="a results/eval/<run_id> dir: re-run each attempt's final request "
+                    "with the current scorer, no model calls; writes rescored.jsonl next to attempts.jsonl")
     a = ap.parse_args()
-
-    from openai import OpenAI
-    model = os.environ.get("EVAL_MODEL", "gpt-oss:20b")
-    client = OpenAI(base_url=os.environ.get("EVAL_BASE_URL", "http://localhost:11434/v1"),
-                    api_key=os.environ.get("EVAL_API_KEY", "ollama"), timeout=600)
-    temperature = float(os.environ.get("EVAL_TEMPERATURE", "0.7"))
+    if a.rescore:
+        a.dataset = a.rescore.name.split("-")[1]      # run_id is <utc>-<dataset>-<model>
     ds = DATASETS[a.dataset]
     warehouse_dir = Path(os.environ.get("SL_WAREHOUSE_DIR") or ROOT / ".warehouse")
     (warehouse_dir / "mf").mkdir(exist_ok=True)       # MetricFlow's scratch catalog, as in slbench.cli.run
@@ -340,7 +387,14 @@ def main() -> int:
     con = _connect(warehouse)
     oracles = {q.id: _fetch(con, (ds.dbt_dir / "oracles" / f"{q.oracle}.sql").read_text()) for q in qs if q.oracle}
     arms = [raw_arm(con), sl_arm(con, ds)]
+    if a.rescore:
+        return rescore(a.rescore, qs, oracles, {arm.name: arm for arm in arms})
 
+    from openai import OpenAI
+    model = os.environ.get("EVAL_MODEL", "gpt-oss:20b")
+    client = OpenAI(base_url=os.environ.get("EVAL_BASE_URL", "http://localhost:11434/v1"),
+                    api_key=os.environ.get("EVAL_API_KEY", "ollama"), timeout=600)
+    temperature = float(os.environ.get("EVAL_TEMPERATURE", "0.7"))
     run_id = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-{a.dataset}-{re.sub(r'[^A-Za-z0-9.]+', '-', model)}"
     out_dir = ROOT / "results" / "eval" / run_id
     out_dir.mkdir(parents=True)

@@ -1,7 +1,9 @@
 """Column-agnostic answer matching and refusal scoring for the agent eval. Run: uv run --with pytest pytest tests"""
 from decimal import Decimal
 
-from slbench.agent_eval import Question, answers_match, score
+import pytest
+
+from slbench.agent_eval import Question, ToolError, _order_name, answers_match, score
 
 ORACLE = (["month", "n", "paid"], [("2001-01-01", 3, Decimal("10.50")), ("2001-02-01", None, 2.0), (None, 1, 0.0)])
 
@@ -17,6 +19,22 @@ def test_rejects_wrong_values_arity_and_row_count():
     assert answers_match((["a", "b"], [r[:2] for r in base]), ORACLE)
     assert answers_match((["a", "b", "c"], [("2001-01-01", 3, 10.6)] + base[1:]), ORACLE)
     assert answers_match((["a", "b", "c"], [("2001-01-01", 3, 10.5), ("2001-02-01", 5, 2.0), (None, 1, 0.0)]), ORACLE)
+
+
+def test_rounded_answer_passes_only_when_rounding_kept_the_value():
+    oracle = (["m", "fee"], [("2025-01-01", 0.48576), ("2024-12-01", 1_640_015.2537)])
+    assert answers_match((["m", "fee"], [("2025-01-01", 0.49), ("2024-12-01", 1_640_015.25)]), oracle) is None
+    assert answers_match((["m", "fee"], [("2025-01-01", 0.5), ("2024-12-01", 1_640_015.0)]), oracle)     # 0.5 is 3% off
+    assert answers_match((["m", "fee"], [("2025-01-01", 0.48), ("2024-12-01", 1_640_015.25)]), oracle)   # mis-rounded
+    assert answers_match((["r"], [(0.01,)]), (["r"], [(0.0132,)]))                                     # 24% off
+
+
+def test_order_by_accepts_the_shapes_models_send():
+    assert [_order_name(x) for x in ["trips", {"metric_time__month": "ASC"}, ["store__state", "desc"],
+                                      {"direction": "desc", "metric": "catalog_net_paid"}]] == \
+        ["trips", "metric_time__month", "-store__state", "-catalog_net_paid"]
+    with pytest.raises(ToolError):
+        _order_name({"oops": 1})
 
 
 def test_refusal_scores_only_on_explicit_refusal():

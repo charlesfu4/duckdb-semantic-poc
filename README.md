@@ -222,9 +222,18 @@ make eval              # results/eval/<run_id>/attempts.jsonl and a summary tabl
 
 Any OpenAI-compatible backend works: set `EVAL_BASE_URL`, `EVAL_MODEL`, `EVAL_API_KEY`, and `EVAL_CONTEXT` (the server's context length, used to flag truncation).
 
-Taxi result on `taxi_xs` with gpt-oss:20b, 3 samples per question, one run: the semantic arm passed 25 of 27 attempts and the raw arm 14 of 27. The raw arm lost most on tip rate (0/3), CBD fee (0/3) and the payment-type refusal (0/3). It averaged per-trip ratios instead of dividing sums, joined zones in a way that added a bogus borough, and filtered tips with `tip > 0`. The semantic arm failed once on a malformed `where` and once on an airport filter the question did not ask for. Median latency was 52.8 s raw and 29.6 s semantic. The peak prompt was 2517 tokens. Per-question counts and the failure analysis are in DESIGN.md.
+Results with gpt-oss:20b, 3 samples per question per run:
 
-Read this result with four caveats. The raw arm sees the conformed `fct_trips` and the `raw_*` views, so the data-quality contract is already applied for it. `taxi_xs` is yellow and green only, so the fhvhv hard cases are not exercised. The catalog now lists dimensions for every entity key, which also changes the TPC-DS semantic prompt, and the TPC-DS numbers were measured before that change. And n=3, one run.
+| Dataset | Runs | raw SQL | semantic layer |
+|---|---|---|---|
+| TPC-DS `xs` | 3 | 19/81 (23%) | 64/81 (79%) |
+| Taxi `taxi_xs` | 1 | 16/27 (59%) | 25/27 (93%) |
+
+On TPC-DS raw SQL failed the same questions in every run: a YTD that never resets, the current item category instead of the recorded one, and an answer where it should refuse. On taxi it averaged per-trip ratios instead of dividing sums, joined zones in a way that added a bogus borough, and never refused the payment-type question. Per-question counts and the failure analysis are in DESIGN.md.
+
+`make eval EVAL_ARGS="--rescore results/eval/<run_id>"` scores a finished run again with the current scorer, with no model calls. The numbers above are rescored after two scorer fixes: answers rounded to a few places now pass when rounding kept the value, and `order_by` items sent as objects no longer crash the semantic arm.
+
+Caveats. The raw arm sees the conformed `fct_trips`, so the taxi data-quality contract is already applied for it. `taxi_xs` is yellow and green only, so the fhvhv hard cases are not exercised. The TPC-DS runs predate the catalog listing every entity key's dimensions. Taxi is one run. Latency is not compared, because it drifted up across runs on a busy laptop.
 
 ## Repo map
 
