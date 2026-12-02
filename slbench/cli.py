@@ -224,9 +224,10 @@ def report(pull_only: bool = False, tier: str | None = None, html: str | None = 
     print(out)
     (RESULTS / "report.md").write_text("```\n" + out + "\n```\n")
     if html:
+        from slbench.agent_eval import load_runs
         from slbench.report_html import render
         Path(html).parent.mkdir(parents=True, exist_ok=True)
-        Path(html).write_text(render(rows, tiers))
+        Path(html).write_text(render(rows, tiers, load_runs(RESULTS / "eval")))
         print(f"wrote {html}")
     return int(bad > 0)
 

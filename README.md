@@ -2,12 +2,13 @@
 
 This repo tests whether a **semantic layer** works on **DuckDB hosted on AWS**: metrics, dimensions and joins are defined once in dbt and queried by anyone. It also measures how far a single DuckDB box scales before queries stop being interactive.
 
-It tests two claims:
+It tests three claims:
 
 1. **Correctness.** The semantic layer (dbt + open-source MetricFlow) returns the right answer, even for hard modelling cases. It also refuses questions it can't answer correctly.
 2. **Scale.** DuckDB on one EC2 instance handles the same queries as the data grows 1,000×, and we learn exactly where and why each kind of query stops being interactive.
+3. **Agents.** A model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL (see [Agent eval](#agent-eval-does-the-semantic-layer-help-a-model)).
 
-The result is a report (`reports/report.html`): a table of query × data size, where each cell shows whether the answer was correct, how long it took, how much memory it used, and whether it failed.
+The result is a report (`reports/report.html`): a table of query × data size, where each cell shows whether the answer was correct, how long it took, how much memory it used, and whether it failed. Its last section compares raw SQL with the semantic layer in the agent eval.
 
 ## How the comparison works
 
@@ -212,7 +213,7 @@ Estimated cost so far: under $3 for all runs of s, m and l, from instance hours 
 
 ## Agent eval: does the semantic layer help a model?
 
-The third claim: a model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL. `eval/questions.yml` holds one question per saved query plus the refusals, for both datasets. Pass `--dataset taxi` for the taxi questions. Each question runs 3 times per arm with the same model and a budget of 6 tool calls. Arm A gets the mart schemas and `run_sql`. Arm B gets the MetricFlow catalog and `query_metrics`. Scoring is mechanical: the last successful result must equal the oracle's rows (any column order or names), and a refusal question passes only on an explicit `CANNOT_ANSWER`.
+The third claim: a model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL. `eval/questions.yml` holds one question per saved query plus the refusals, for both datasets. Pass `--dataset taxi` for the taxi questions. Each question runs 3 times per arm with the same model and a budget of 6 tool calls. Arm A gets the mart schemas and `run_sql`. Arm B gets the MetricFlow catalog and `query_metrics`. Scoring is mechanical: the last successful result must equal the oracle's rows (any column order or names; rounding that keeps the value is accepted), and a refusal question passes only on an explicit `CANNOT_ANSWER`.
 
 ```bash
 ollama pull gpt-oss:20b && OLLAMA_CONTEXT_LENGTH=16384 ollama serve    # default backend, local, $0

@@ -90,3 +90,17 @@ def test_two_datasets_get_their_own_sections_and_scale_labels(tmp_path):
     assert "<h2>TPC-DS · Verdict</h2>" in html and "<h2>NYC taxi · Verdict</h2>" in html
     assert 'id="taxi-scale"' in html and "7.2M rows" in html and "SF0.1" in html
     assert "7.2M rows, 2024-12 to 2025-01, yellow+green" in html
+
+
+def test_agent_eval_section_counts_passes_per_run_and_question(tmp_path):
+    (tmp_path / "tiers.yml").write_text(TIERS)
+    _write(tmp_path, _ctx("20260102T000000Z-xs-abc1234", "xs", 0.1, "4GB", "local"), [_ok("fast", 5)])
+    rows, tiers = read_latest(tmp_path / "results"), load_tiers(tmp_path / "tiers.yml", "")
+    attempt = lambda run, arm, q, ok: {"run_id": run, "arm": arm, "question": q, "correct": ok}   # noqa: E731
+    evals = [attempt("20260101T000000Z-tpcds-m", "raw_sql", "q1", False), attempt("20260101T000000Z-tpcds-m", "semantic_layer", "q1", True),
+             attempt("20260102T000000Z-tpcds-m", "raw_sql", "q1", True), attempt("20260102T000000Z-tpcds-m", "semantic_layer", "q1", True)]
+    html = render(rows, tiers, evals)
+    section = html[html.index('id="agent-eval"'):]
+    assert "<b>1/2</b>" in section and "<b>2/2</b>" in section          # pooled raw, pooled semantic
+    assert "Per question, all TPC-DS runs" in section
+    assert 'id="agent-eval"' not in render(rows, tiers)

@@ -547,13 +547,36 @@ def _sections(rows: list, tiers: dict, ds: str, prefix: bool) -> str:
                    for i, t, c in sections)
 
 
-def render(rows: list, tiers: dict) -> str:
+def agent_eval(evals: list[dict]) -> str:
+    """Raw SQL vs semantic layer, per dataset: passes per run, pooled, and per question pooled over runs."""
+    out = ['<p class=muted>The same local model answers plain-English questions twice: once writing SQL against the marts, '
+           'once through MetricFlow. An answer passes only when it equals the oracle; a refusal question passes only on '
+           'an explicit refusal. Rescored runs use the current scorer. See DESIGN.md, Agent eval.</p>']
+    arms = ("raw_sql", "semantic_layer")
+    frac = lambda xs: f"{sum(r['correct'] for r in xs)}/{len(xs)}"   # noqa: E731
+    for ds in dict.fromkeys(r["run_id"].split("-")[1] for r in evals):
+        rs = [r for r in evals if r["run_id"].split("-")[1] == ds]
+        runs = list(dict.fromkeys(r["run_id"] for r in rs))
+        body = [[escape(run), *(frac([r for r in rs if r["run_id"] == run and r["arm"] == a]) for a in arms)] for run in runs]
+        if len(runs) > 1:
+            body.append(["<b>all runs</b>", *(f"<b>{frac([r for r in rs if r['arm'] == a])}</b>" for a in arms)])
+        out.append(f"<h3>{escape(TITLES.get(ds, ds))}</h3>" + table(["run", "#raw SQL", "#semantic layer"], body))
+        qs = list(dict.fromkeys(r["question"] for r in rs))
+        out.append(table(["question", "#raw SQL", "#semantic layer"],
+                         [[escape(q), *(frac([r for r in rs if r["question"] == q and r["arm"] == a]) for a in arms)] for q in qs],
+                         caption=f"Per question, all {escape(TITLES.get(ds, ds))} runs"))
+    return "".join(out)
+
+
+def render(rows: list, tiers: dict, evals: list[dict] = ()) -> str:
     """The whole page. `rows` is record.read_latest output, already the latest run per tier."""
     if not rows:
         return "<!doctype html><meta charset=utf-8><title>Semantic layer PoC report</title><p>No results yet.</p>"
     present = [ds for ds in TITLES if any(x.dataset == ds for x in rows)]
     by_ds = {ds: ([x for x in rows if x.dataset == ds], {t: v for t, v in tiers.items() if v.dataset == ds}) for ds in present}
     body = "".join(_sections(r, t, ds, len(present) > 1) for ds, (r, t) in by_ds.items())
+    if evals:
+        body += f'<section id="agent-eval"><h2>Agent eval: raw SQL vs semantic layer</h2>{agent_eval(list(evals))}</section>'
     run_ids = ", ".join(next(x.run_id for x in r if x.tier == t) for r, ts in by_ds.values() for t in tiers_with_rows(r, ts))
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Semantic layer PoC report</title><style>{CSS}</style></head><body><main>'

@@ -345,6 +345,15 @@ def summarize(rows: list[dict], questions: list[str]) -> str:
     return "\n".join(out)
 
 
+def load_runs(eval_dir: Path) -> list[dict]:
+    """Every attempt under results/eval, from rescored.jsonl where a run has been rescored."""
+    rows = []
+    for run in sorted(p for p in eval_dir.glob("*") if p.is_dir()):
+        f = run / "rescored.jsonl" if (run / "rescored.jsonl").exists() else run / "attempts.jsonl"
+        rows += [json.loads(line) for line in f.open()] if f.exists() else []
+    return rows
+
+
 def rescore(run_dir: Path, qs: list[Question], oracles: dict[str, Table], arms: dict[str, Arm]) -> int:
     """Score a finished run again after a scorer fix. The answer is still the attempt's last successful request,
     re-executed on the same warehouse; a call that failed in the run stays failed, since the model never saw it work."""
