@@ -25,6 +25,8 @@ class Dataset:
     ensure: Callable[["Tier", str], object]   # (tier, scratch_dir); idempotent
     dbt_vars: Callable[["Tier"], dict]
     lake_rows: Callable[[object], int | None]  # raw rows the tier reads, from what ensure returned
+    domain: str                               # what the agent eval's system prompt says the data is about
+    where_example: str                        # a MetricFlow `where` filter on this dataset, shown to the semantic arm
 
 
 def months(window: tuple[str, str]) -> list[str]:
@@ -52,7 +54,10 @@ def _taxi_vars(tier: Tier) -> dict:
 
 DATASETS = {
     "tpcds": Dataset("tpcds", ROOT / "dbt", ROOT / "golden_sql", "tpcds/v2", lake.ensure_tpcds, _tpcds_vars,
-                     lambda m: m.row_counts["store_sales"]),
+                     lambda m: m.row_counts["store_sales"], "a retailer (store, catalog and inventory data)",
+                     "{{ Dimension('item__category') }} = 'Books'"),
     "taxi": Dataset("taxi", ROOT / "dbt_taxi", ROOT / "golden_sql_taxi", "taxi/v1", lake.ensure_taxi, _taxi_vars,
-                    lambda m: sum(f.rows or 0 for f in m.values())),
+                    lambda m: sum(f.rows or 0 for f in m.values()),
+                    "NYC taxi and for-hire vehicle trips (yellow cabs, green cabs and high-volume for-hire vehicles)",
+                    "{{ Dimension('pickup_zone__borough') }} = 'Queens'"),
 }

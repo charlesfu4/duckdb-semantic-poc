@@ -212,7 +212,7 @@ Estimated cost so far: under $3 for all runs of s, m and l, from instance hours 
 
 ## Agent eval: does the semantic layer help a model?
 
-The third claim: a model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL. `eval/questions.yml` holds one question per saved query plus the two refusals. Each question runs 3 times per arm with the same model and a budget of 6 tool calls. Arm A gets the mart schemas and `run_sql`. Arm B gets the MetricFlow catalog and `query_metrics`. Scoring is mechanical: the last successful result must equal the oracle's rows (any column order or names), and a refusal question passes only on an explicit `CANNOT_ANSWER`.
+The third claim: a model answers plain-English questions correctly more often through the semantic layer than by writing raw SQL. `eval/questions.yml` holds one question per saved query plus the refusals, for both datasets. Pass `--dataset taxi` for the taxi questions. Each question runs 3 times per arm with the same model and a budget of 6 tool calls. Arm A gets the mart schemas and `run_sql`. Arm B gets the MetricFlow catalog and `query_metrics`. Scoring is mechanical: the last successful result must equal the oracle's rows (any column order or names), and a refusal question passes only on an explicit `CANNOT_ANSWER`.
 
 ```bash
 ollama pull gpt-oss:20b && OLLAMA_CONTEXT_LENGTH=16384 ollama serve    # default backend, local, $0
@@ -221,6 +221,10 @@ make eval              # results/eval/<run_id>/attempts.jsonl and a summary tabl
 ```
 
 Any OpenAI-compatible backend works: set `EVAL_BASE_URL`, `EVAL_MODEL`, `EVAL_API_KEY`, and `EVAL_CONTEXT` (the server's context length, used to flag truncation).
+
+Taxi result on `taxi_xs` with gpt-oss:20b, 3 samples per question, one run: the semantic arm passed 25 of 27 attempts and the raw arm 14 of 27. The raw arm lost most on tip rate (0/3), CBD fee (0/3) and the payment-type refusal (0/3). It averaged per-trip ratios instead of dividing sums, joined zones in a way that added a bogus borough, and filtered tips with `tip > 0`. The semantic arm failed once on a malformed `where` and once on an airport filter the question did not ask for. Median latency was 52.8 s raw and 29.6 s semantic. The peak prompt was 2517 tokens. Per-question counts and the failure analysis are in DESIGN.md.
+
+Read this result with four caveats. The raw arm sees the conformed `fct_trips` and the `raw_*` views, so the data-quality contract is already applied for it. `taxi_xs` is yellow and green only, so the fhvhv hard cases are not exercised. The catalog now lists dimensions for every entity key, which also changes the TPC-DS semantic prompt, and the TPC-DS numbers were measured before that change. And n=3, one run.
 
 ## Repo map
 

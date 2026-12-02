@@ -1,5 +1,5 @@
-# One plain-English question per saved query (dbt/oracles/<name>.sql) and per refusal (dbt/refusals.yml).
-# The correct answer to a `refusal` question is an explicit CANNOT_ANSWER. `dataset` defaults to tpcds.
+# One plain-English question per saved query (<dbt dir>/oracles/<name>.sql) and per refusal (<dbt dir>/refusals.yml).
+# The correct answer to a `refusal` question is an explicit CANNOT_ANSWER. `dataset` (a key of slbench.datasets.DATASETS) defaults to tpcds.
 questions:
   - id: return_rate_by_state_year
     oracle: return_rate_by_state_year
@@ -46,3 +46,59 @@ questions:
   - id: store_net_paid_by_return_date
     refusal: store_net_paid_by_return_date
     question: For store sales, show net paid broken down by the date on which the sold items were later returned.
+
+  - id: fare_and_trips_by_fleet_month
+    dataset: taxi
+    oracle: fare_and_trips_by_fleet_month
+    question: >-
+      For each month and fleet, what was the total base fare charged and the number of trips? Base fare is the
+      metered fare before tips, tolls and fees.
+
+  - id: cbd_fee_by_month
+    dataset: taxi
+    oracle: cbd_fee_by_month
+    question: >-
+      For each month, what was the congestion relief zone fee charged per trip, the total fee charged, and the
+      number of trips?
+
+  - id: card_tip_rate_by_borough
+    dataset: taxi
+    oracle: card_tip_rate_by_borough
+    question: >-
+      By pickup borough, what is the tip rate, meaning tips as a share of base fare? Cash tips are not recorded,
+      so measure it only over trips where tips are recorded.
+
+  - id: fare_per_mile_by_pickup_borough
+    dataset: taxi
+    oracle: fare_per_mile_by_pickup_borough
+    question: >-
+      By pickup borough, what is the fare per mile, meaning total base fare divided by total miles? Leave out
+      trips with no recorded distance.
+
+  - id: median_trip_minutes_by_borough_hour
+    dataset: taxi
+    oracle: median_trip_minutes_by_borough_hour
+    question: What is the median trip duration in minutes, by pickup borough and hour of the day?
+
+  - id: airport_trips_by_month
+    dataset: taxi
+    oracle: airport_trips_by_month
+    question: >-
+      For each month, how many trips touched an airport at either end (counted once), how many started at an
+      airport, and how many ended at one? Airports are the taxi zones named as airports.
+
+  - id: trips_rolling_28d_daily
+    dataset: taxi
+    oracle: trips_rolling_28d_daily
+    question: For each day, how many trips were taken over the 28 days ending that day, including that day?
+
+  - id: tip_rate_by_payment_type
+    dataset: taxi
+    refusal: tip_rate_by_payment_type
+    question: >-
+      What is the tip rate by payment type, across all fleets including the high-volume for-hire vehicles?
+
+  - id: trips_by_driver
+    dataset: taxi
+    refusal: trips_by_driver
+    question: How many trips did each driver complete?

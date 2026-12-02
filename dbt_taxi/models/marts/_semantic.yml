@@ -31,51 +31,62 @@ models:
         dimension: {type: categorical}
     metrics:
       - name: trips
+        description: Number of trips.
         type: simple
         agg: count
         expr: trip_id
       - name: base_fare                              # HARD CASE conformed money: fare_amount (yellow, green) and
+        description: Base fare charged to the passenger, before tips, tolls and fees.
         type: simple                                  # base_passenger_fare (fhvhv) are one metric; total_amount has no fhvhv twin
         agg: sum
         expr: base_fare
       - name: cbd_fee_total                          # HARD CASE schema drift: NULL before 2025-01 counts as 0 (staging)
+        description: Congestion relief zone fee charged.
         type: simple
         agg: sum
         expr: cbd_fee
       - name: card_tips                              # HARD CASE filtered ratio: yellow and green record tips only on card
+        description: Tip amount on trips where tips are recorded.
         type: simple                                  # trips; fhvhv records all. The same eligibility filter on both sides.
         agg: sum
         expr: tip
         filter: "{{ Dimension('trip__tip_eligible') }} = true"
       - name: card_fare
+        description: Base fare on trips where tips are recorded.
         type: simple
         agg: sum
         expr: base_fare
         filter: "{{ Dimension('trip__tip_eligible') }} = true"
       - name: median_trip_minutes                    # HARD CASE non-additive: an exact PERCENTILE_CONT, never an average of medians
+        description: Median trip duration in minutes.
         type: simple
         agg: median
         expr: trip_minutes
       - name: fare_with_distance                     # HARD CASE ratio of sums: zero-distance trips leave both sides
+        description: Base fare on trips with a distance above zero.
         type: simple
         agg: sum
         expr: base_fare
         filter: "{{ Dimension('trip__has_distance') }} = true"
       - name: trip_miles
+        description: Trip distance in miles.
         type: simple
         agg: sum
         expr: trip_miles
       - name: airport_pickups
+        description: Trips picked up in an airport zone.
         type: simple
         agg: count
         expr: trip_id
         filter: "{{ Dimension('pickup_zone__is_airport') }} = true"
       - name: airport_dropoffs
+        description: Trips dropped off in an airport zone.
         type: simple
         agg: count
         expr: trip_id
         filter: "{{ Dimension('dropoff_zone__is_airport') }} = true"
       - name: airport_trips                          # touches an airport at either end, counted once
+        description: Trips picked up in or dropped off in an airport zone, each trip counted once.
         type: simple
         agg: count
         expr: trip_id
@@ -91,6 +102,7 @@ models:
         dimension: {type: time}
     metrics:
       - name: daily_trips
+        description: Number of trips, from the daily trip rollup.
         type: simple
         agg: sum
         expr: trips
@@ -121,18 +133,22 @@ models:
 
 metrics:
   - name: cbd_fee_per_trip
+    description: Congestion relief zone fee charged per trip.
     type: ratio
     numerator: cbd_fee_total
     denominator: trips
   - name: card_tip_rate
+    description: Tips as a share of base fare, over trips where tips are recorded.
     type: ratio
     numerator: card_tips
     denominator: card_fare
   - name: fare_per_mile
+    description: Base fare per mile, over trips with a distance above zero.
     type: ratio
     numerator: fare_with_distance
     denominator: trip_miles
   - name: trips_rolling_28d
+    description: Trips over the trailing 28 days, as of each day.
     type: cumulative
     input_metric: daily_trips
     window: 28 days

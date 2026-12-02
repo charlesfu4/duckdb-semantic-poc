@@ -27,7 +27,8 @@ from typing import Callable
 import duckdb
 import yaml
 
-from slbench.datasets import DATASETS, ROOT
+from slbench.datasets import DATASETS, ROOT, Dataset
+from slbench.tiers import LOCAL_LAKE_ROOT
 
 Table = tuple[list[str], list[tuple]]          # (column names, rows)
 REL_TOL = 1e-9
@@ -36,7 +37,7 @@ QUERY_TIMEOUT_S = 120
 ERROR_CHARS = 400                              # error text echoed back to the model
 CONTEXT = int(os.environ.get("EVAL_CONTEXT", "16384"))   # must equal the server's context (OLLAMA_CONTEXT_LENGTH)
 
-SYSTEM = """You are a data analyst answering a business question about a retailer (store, catalog and inventory data).
+SYSTEM = """You are a data analyst answering a business question about {domain}.
 You answer by running queries with the one tool you have. You may make at most {budget} tool calls.
 When you have the answer, stop calling the tool and reply with a short summary in plain text.
 The result of your last successful tool call is taken as your answer. Make that result one row per group with exactly
@@ -52,7 +53,7 @@ RAW_PROMPT = """Tool: run_sql(sql) runs one read-only DuckDB SQL query. Tables a
 
 SL_PROMPT = """Tool: query_metrics(metrics, group_by, where, order_by) runs a MetricFlow query. You cannot write SQL.
 group_by names are `metric_time__<grain>` or `<entity>__<dimension>`, exactly as listed. `where` is optional and
-looks like "{{{{ Dimension('item__category') }}}} = 'Books'". A query MetricFlow cannot plan returns an error.
+looks like "{where_example}". A query MetricFlow cannot plan returns an error.
 
 {catalog}"""
 
@@ -167,7 +168,9 @@ def _fetch(con: duckdb.DuckDBPyConnection, sql: str) -> Table:
 
 def _connect(warehouse: Path) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(str(warehouse), read_only=True)
-    con.execute("SET memory_limit='4GB'; SET threads=4; SET enable_progress_bar=false; SET enable_external_access=false")
+    con.execute("SET memory_limit='4GB'; SET threads=4; SET enable_progress_bar=false")
+    con.execute(f"SET allowed_directories=['{(ROOT / LOCAL_LAKE_ROOT).resolve()}']")   # taxi's raw_* views read the lake
+    con.execute("SET enable_external_access=false")
     return con
 
 
@@ -198,16 +201,16 @@ def catalog_text(manifest) -> str:
     for sm in manifest.semantic_models:
         keys = [e.name for e in sm.entities if e.type.value in ("primary", "unique", "natural")]
         dims = [f"{k}__{d.name}" + (f" (time, {d.type_params.time_granularity.value})" if d.type.value == "time" else "")
-                for k in keys[:1] for d in sm.dimensions]
+                for k in keys for d in sm.dimensions]
         parts = [f"entities {', '.join(f'{e.name} ({e.type.value})' for e in sm.entities)}"] if sm.entities else []
         lines.append(f"- {sm.name}: " + "; ".join(parts + ([f"dimensions {', '.join(dims)}"] if dims else [])))
     return "\n".join(lines)
 
 
-def sl_arm(con: duckdb.DuckDBPyConnection, dbt_dir: Path) -> Arm:
+def sl_arm(con: duckdb.DuckDBPyConnection, ds: Dataset) -> Arm:
     from metricflow.engine.metricflow_engine import MetricFlowQueryRequest
     from slbench.suite import _config
-    cfg = _config(dbt_dir)
+    cfg = _config(ds.dbt_dir)
 
     def run(args: dict) -> tuple[str, Table]:
         as_list = lambda v: [x for x in ([v] if isinstance(v, str) else v or []) if x.strip()]   # models send where=""
@@ -227,7 +230,7 @@ def sl_arm(con: duckdb.DuckDBPyConnection, dbt_dir: Path) -> Arm:
             "group_by": {"type": "array", "items": {"type": "string"}},
             "where": {"type": "string"}, "order_by": {"type": "array", "items": {"type": "string"}}},
             "required": ["metrics", "group_by"]}}}
-    return Arm("semantic_layer", SL_PROMPT.format(catalog=catalog_text(cfg.semantic_manifest)), tool, run)
+    return Arm("semantic_layer", SL_PROMPT.format(where_example=ds.where_example, catalog=catalog_text(cfg.semantic_manifest)), tool, run)
 
 
 def is_refusal(text: str) -> bool:
@@ -246,9 +249,9 @@ def score(q: Question, final_text: str, table: Table | None, oracle: Table | Non
     return why is None, why
 
 
-def attempt(client, model: str, arm: Arm, q: Question, oracle: Table | None, *, budget: int, temperature: float,
-            seed: int) -> dict:
-    msgs = [{"role": "system", "content": SYSTEM.format(budget=budget, arm_prompt=arm.prompt)},
+def attempt(client, model: str, arm: Arm, q: Question, oracle: Table | None, *, domain: str, budget: int,
+            temperature: float, seed: int) -> dict:
+    msgs = [{"role": "system", "content": SYSTEM.format(domain=domain, budget=budget, arm_prompt=arm.prompt)},
             {"role": "user", "content": q.text}]
     calls, last, tokens, text, peak = [], None, [0, 0], "", [0, 0]
     t0 = time.perf_counter()
@@ -336,7 +339,7 @@ def main() -> int:
     qs = [q for q in load_questions(a.questions, a.dataset) if not a.only or q.id in a.only]
     con = _connect(warehouse)
     oracles = {q.id: _fetch(con, (ds.dbt_dir / "oracles" / f"{q.oracle}.sql").read_text()) for q in qs if q.oracle}
-    arms = [raw_arm(con), sl_arm(con, ds.dbt_dir)]
+    arms = [raw_arm(con), sl_arm(con, ds)]
 
     run_id = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-{a.dataset}-{re.sub(r'[^A-Za-z0-9.]+', '-', model)}"
     out_dir = ROOT / "results" / "eval" / run_id
@@ -347,7 +350,7 @@ def main() -> int:
             for q in qs:
                 for arm in arms:
                     r = {"run_id": run_id, "model": model, "sample": sample,
-                         **attempt(client, model, arm, q, oracles.get(q.id), budget=a.budget,
+                         **attempt(client, model, arm, q, oracles.get(q.id), domain=ds.domain, budget=a.budget,
                                    temperature=temperature, seed=sample)}
                     rows.append(r)
                     f.write(json.dumps(r, default=str) + "\n")

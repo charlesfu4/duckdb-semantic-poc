@@ -164,17 +164,28 @@ Teardown is `make destroy`. It pulls `results/` to the laptop, runs `slbench rea
 
 ### What the system deliberately does not do
 
-It runs no semantic-layer server: the dbt Semantic Layer APIs stay proprietary, and `mf` is the OSS consumer. It does not use Airflow/Cosmos, because a one-shot benchmark needs no scheduler. It uses no DuckLake or Iceberg. It does not support datasets other than TPC-DS. It does not run multi-user load tests.
+It runs no semantic-layer server: the dbt Semantic Layer APIs stay proprietary, and `mf` is the OSS consumer. It does not use Airflow/Cosmos, because a one-shot benchmark needs no scheduler. It uses no DuckLake or Iceberg. It supports two datasets, TPC-DS and NYC taxi, and each needs its own dbt project. It does not run multi-user load tests.
 
 ## Agent eval
 
 Claim under test: for a model answering business questions, the semantic layer yields more correct answers than raw SQL. Only the interface differs between arms.
 
-- **Questions are data.** `eval/questions.yml` maps each question to an oracle (`dbt/oracles/`) or a refusal (`dbt/refusals.yml`). Wording avoids metric and dimension names and the hard-case trick, but states the business definition where the question is otherwise ambiguous (for example "the category each item had when it was sold"). Taxi questions are added to the same file.
+- **Questions are data.** `eval/questions.yml` maps each question to an oracle (`dbt/oracles/`) or a refusal (`dbt/refusals.yml`). Wording avoids metric and dimension names and the hard-case trick, but states the business definition where the question is otherwise ambiguous (for example "the category each item had when it was sold"). Taxi questions sit in the same file with `dataset: taxi`.
 - **Arms.** Same model, system prompt, temperature, seed per sample and budget of 6 tool calls. A: schemas of the `main` marts from `information_schema`, tool `run_sql` on a read-only DuckDB connection. B: metric names, types and descriptions, entities, and the `entity__dimension` names from the semantic manifest, tool `query_metrics` compiled in-process by MetricFlow (the same `explain` path as `slbench`) and executed on the same read-only connection. Planning errors go back to the model as text. The metric descriptions in `_semantic.yml` exist for arm B; arm A has no equivalent text, which is part of what a semantic layer provides.
 - **Scoring is mechanical.** `answers_match` tries column permutations of equal arity (names and row order ignored, null-safe, 1e-9 relative) against the oracle rows. The scored result is the last successful tool call. A refusal question passes only on a reply starting `CANNOT_ANSWER`. No LLM judge.
 - **Harness errors are not wrong answers.** Ollama truncates a prompt silently past its context length, so each attempt records the maximum prompt tokens and is flagged `context_overflow` when prompt plus output reaches 90% of `EVAL_CONTEXT`. Tool output echoed to the model is capped at 50 rows and 400 error characters.
 - **Caveat.** The default model is a local 20B model (gpt-oss:20b), much weaker than Claude. The result speaks to weak models. Swap the backend by env to test a strong one. With 3 samples per question the per-question rates are coarse.
+
+**Taxi result (gpt-oss:20b, 3 samples, one run, `taxi_xs`).** The semantic arm passed 25 of 27 attempts and the raw arm 14 of 27. Per question, raw / semantic: fare and trips by fleet 2/3 and 3/3, CBD fee by month 0/3 and 2/3, card tip rate by borough 0/3 and 3/3, fare per mile by borough 2/3 and 3/3, median trip minutes by borough and hour 3/3 and 2/3, airport trips by month 1/3 and 3/3, rolling 28 days 3/3 and 3/3, tip rate by payment type (refusal) 0/3 and 3/3, trips by driver (refusal) 3/3 and 3/3. Median latency was 52.8 s raw and 29.6 s semantic. Peak prompt was 2517 tokens, with no context overflow.
+
+What raw SQL got wrong. It averaged per-trip ratios instead of dividing sums (`AVG(tip / base_fare)`), joined the borough lookup on `raw_zones` so unknown zones formed an eighth group, and filtered tips with `tip > 0` instead of the tip-eligible trips. On CBD fee it rounded the outputs, which the 1e-9 tolerance rejects (inferred from the SQL), and once read the unfiltered `stg_trips`. It unioned overlapping staging tables, and once tripped on `do` as a column alias and wrongly refused. On the payment-type refusal it never found the fleets cannot be compared. All three attempts spent all 6 calls, mostly on binder errors, and the harness scored whatever the last result was as an answer. The semantic arm failed twice. One attempt sent `where` as an object, and the harness rejected it on all 6 calls. One median query added an airport filter the question did not ask for, so it returned 144 rows instead of 168.
+
+Caveats.
+
+- The raw arm sees the conformed `fct_trips` and the `raw_*` views, so the data-quality contract is already applied for it. The gap would likely be wider against raw files.
+- `taxi_xs` holds yellow and green only, so the fhvhv hard cases (fare conformance, tip eligibility on all trips) are not exercised.
+- The catalog now lists dimensions for every entity key, which also changes the TPC-DS semantic prompt (customer `bill_` and `ship_` roles). The TPC-DS numbers were measured before that change.
+- n=3 and one run. Per-question rates are coarse and a single flip moves a cell by a third.
 
 ## Synthesis decision
 
